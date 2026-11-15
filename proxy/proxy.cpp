@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "display.h"
 #include "overlay.h"
 #include "playback.h"
 #include "project.h"
@@ -400,6 +401,99 @@ void SetPluginAdvance(char* subsystem, bool enabled)
 }
 
 // --------------------------------------------------------------------------
+// Training mode's hitbox display, in any local match. URivalsGameInstance
+// holds the training menu's debug-draw flags; its SetDebugDraw* functions
+// (0x1465e5c60..0x1465e5c90) only store a bool, and each character's tick
+// (0x1466e44c1) draws from them with no training-mode check. Only the menu
+// toggle (ToggleDebugDrawing, 0x1465e8390) is gated to training mode.
+//
+// The game instance is the SnapNet subsystem's outer (or its world's
+// OwningGameInstance), checked with Unreal's IsA before anything is written.
+// --------------------------------------------------------------------------
+
+constexpr uintptr_t kRivalsGameInstanceClass = 0xd0eb218;  // RVA of the cached UClass* (StaticClass 0x146536700)
+constexpr size_t kObjectClass = 0x10;       // UObjectBase::ClassPrivate
+constexpr size_t kObjectOuter = 0x20;       // UObjectBase::OuterPrivate
+constexpr size_t kStructBaseChain = 0x30;   // UStruct: base chain array, then its depth
+constexpr size_t kStructBaseDepth = 0x38;
+constexpr size_t kWorldGameInstance = 0x228;  // UWorld::OwningGameInstance
+// URivalsGameInstance's debug-draw flags (bools):
+//   +0x299 stage collision, +0x29a DI lines, +0x29b hitboxes, +0x29c item grab boxes
+constexpr size_t kDrawHitboxes = 0x29b;
+
+std::atomic<char*> g_gameInstance{ nullptr };
+std::atomic<int> g_hitboxRequest{ -1 };  // -1 none, else the state to set
+std::atomic<int> g_hitboxState{ -1 };    // -1 unknown (no game instance found yet)
+
+int ReadInt32(uintptr_t address)
+{
+    int value = 0;
+    return SafeCopy(&value, reinterpret_cast<const void*>(address), sizeof(value)) ? value : -1;
+}
+
+// Unreal's fast IsA: the class's base chain holds `cls` at its depth.
+bool IsA(uintptr_t object, uintptr_t cls)
+{
+    uintptr_t objectClass = ReadPtr(object + kObjectClass);
+    if (!objectClass || !cls)
+        return false;
+    int depth = ReadInt32(cls + kStructBaseDepth);
+    int objectDepth = ReadInt32(objectClass + kStructBaseDepth);
+    if (depth < 0 || depth > objectDepth || objectDepth > 64)
+        return false;
+    uintptr_t chain = ReadPtr(objectClass + kStructBaseChain);
+    return chain && ReadPtr(chain + static_cast<uintptr_t>(depth) * 8) == cls + kStructBaseChain;
+}
+
+char* GameInstance(char* subsystem)
+{
+    uintptr_t cls = ReadPtr(TasGameBase() + kRivalsGameInstanceClass);
+    char* cached = g_gameInstance;
+    if (cached && IsA(reinterpret_cast<uintptr_t>(cached), cls))
+        return cached;
+    if (!subsystem || !cls)
+        return nullptr;
+    // A game instance subsystem's outer is the game instance; a world
+    // subsystem's is the world, which points at it.
+    uintptr_t outer = ReadPtr(reinterpret_cast<uintptr_t>(subsystem) + kObjectOuter);
+    for (int level = 0; level < 3 && outer; ++level)
+    {
+        uintptr_t candidates[] = { outer, ReadPtr(outer + kWorldGameInstance) };
+        for (uintptr_t candidate : candidates)
+        {
+            if (candidate && IsA(candidate, cls))
+            {
+                g_gameInstance = reinterpret_cast<char*>(candidate);
+                Log("found the game instance at %p (hitbox display available)", reinterpret_cast<void*>(candidate));
+                return reinterpret_cast<char*>(candidate);
+            }
+        }
+        outer = ReadPtr(outer + kObjectOuter);
+    }
+    return nullptr;
+}
+
+// Once per frame on the game thread: applies a pending hitbox request and
+// notes the current state for the overlay.
+void UpdateDebugDraw(char* subsystem)
+{
+    char* gameInstance = GameInstance(subsystem);
+    if (!gameInstance)
+    {
+        g_hitboxState = -1;
+        return;
+    }
+    auto flag = reinterpret_cast<volatile uint8_t*>(gameInstance + kDrawHitboxes);
+    int request = g_hitboxRequest.exchange(-1);
+    if (request >= 0)
+    {
+        *flag = static_cast<uint8_t>(request);
+        Log("hitboxes: %s", request ? "shown" : "hidden");
+    }
+    g_hitboxState = *flag ? 1 : 0;
+}
+
+// --------------------------------------------------------------------------
 // Input sampling. snapnet_client_create copies the game's
 // input_sample_function (client config callback [3], the game's
 // 0x146463160) to client+0x118; the client calls it once per local player
@@ -765,11 +859,19 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
         g_trace = strstr(command, "off") == nullptr;
         sprintf_s(reply, replySize, "trace %s", g_trace ? "on" : "off");
     }
+    else if (strcmp(word, "hitboxes") == 0)
+    {
+        // "hitboxes" toggles; "hitboxes on" / "hitboxes off" sets.
+        bool shown = strstr(command, " on") ? true : strstr(command, " off") ? false : display::Hitboxes() != 1;
+        display::SetHitboxes(shown);
+        sprintf_s(reply, replySize, "hitboxes %s%s", shown ? "on" : "off",
+                  display::Hitboxes() < 0 ? " (applies once a match is running)" : "");
+    }
     else
     {
         sprintf_s(reply, replySize,
                   "error: unknown command (pause, resume, step [n], save, load [n], states, "
-                  "mode [ro|rw], play, branch <n>, project, status, trace on|off)");
+                  "mode [ro|rw], play, branch <n>, project, status, hitboxes [on|off], trace on|off)");
     }
 }
 
@@ -904,6 +1006,17 @@ uintptr_t TasGameBase()
     return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
 }
 
+void display::SetHitboxes(bool shown)
+{
+    g_hitboxRequest = shown ? 1 : 0;
+}
+
+int display::Hitboxes()
+{
+    int request = g_hitboxRequest;
+    return request >= 0 ? request : g_hitboxState.load();  // a pending change shows right away
+}
+
 int TasServerFrame()
 {
     return ReadInt(g_server.load(), kServerFrame);
@@ -1033,6 +1146,7 @@ void Hook_snapnet_client_run_input(void* client, float deltaTime)
             Log("found the SnapNet subsystem at %p: Num9 uses the game's own frame advance", subsystem);
     }
     overlay::SetStatus(IsPaused(), subsystem != nullptr, states::MatchFrame(ReadInt(g_server.load(), kServerFrame)));
+    UpdateDebugDraw(subsystem);
 
     // Queued steps go to the plugin one at a time; it clears the request
     // once it has advanced that frame.

@@ -175,6 +175,42 @@ run under the plugin's tick) for an object where `+0xf0 → +0x130` is the
 SnapNet server and `+0x60 → +0x90` is the SnapNet client. If that fails,
 Num9 falls back to the proxy's own stepping.
 
+### Hitbox display (training mode's "Show hitboxes")
+
+Strings `SetDebugDrawHitboxes`, `BP_ShowHitboxesRow`,
+`BP_TrainingMenuRow_Hitboxes`, then `tools/reflect.py`: the native table at
+`0x14b36fd00` (with `SaveState`, `LoadState`, `SetPaused`, `IsTrainingMode`,
+`SetAllowFrameAdvance`, …) belongs to **`URivalsGameInstance`** (its
+`StaticClass` at `0x146536700` registers `L"RivalsGameInstance"`, size
+`0x728`; the cached `UClass*` is at `0x14d0eb218`). Its debug-draw setters
+each just store a bool:
+
+| UFunction | Writes |
+| --- | --- |
+| `SetDebugDrawStageCollision` | `+0x299` |
+| `SetDebugDrawDi` | `+0x29a` |
+| `SetDebugDrawHitboxes` | `+0x29b` |
+| `SetDebugDrawItemGrabBoxes` | `+0x29c` |
+
+Readers: each character's tick (`0x1466e44c1`) gets the game instance as
+`GetWorld()->OwningGameInstance` (`0x1432ba940`: world `+0x228`), casts it
+with the fast IsA, draws DI lines / grab boxes / collision from the flags,
+and passes it to the hitbox renderer (`0x1466f5130`), which draws while
+`+0x29b` is set and `+0x2ae` is clear and hides every box otherwise.
+Articles do the same (`0x14668aad4`). **None of this checks for training
+mode.** Only the menu's `ToggleDebugDrawing` (`0x1465e8390`) is gated, by
+the same `+0x633` "frame advance allowed" flag and online checks as frame
+advance.
+
+So the tool writes `+0x29b` itself (`UpdateDebugDraw` in `proxy.cpp`, on
+the game thread each frame). It reaches the game instance from the SnapNet
+subsystem it already has: the subsystem's outer, or that world's
+`OwningGameInstance`, accepted only if Unreal's IsA says it's a
+`URivalsGameInstance` (`UObjectBase`: class `+0x10`, outer `+0x20`;
+`UStruct` base chain `+0x30`, depth `+0x38`). The game instance lives for
+the whole session, so the setting carries across matches. Confirmed in a
+local versus match.
+
 ## Save states on disk
 
 `FRivalsRegistry::SaveState(registry, world, slot, view)` (`0x14664dcc0`)

@@ -5,7 +5,7 @@ Usage (Windows Python only; MSYS/Cygwin Pythons can't open the pipe):
     tools\tas.cmd <command>         send one command and print the reply
     (or: py tools/tas.py ...)
 
-Commands: pause, resume, step [n], save, load [n], states, status, trace on|off
+Commands: pause, resume, step [n], save, load [n], states, status, hitboxes [on|off], trace on|off
           mode [ro|rw]                 show or set read-only / read+write
           play                         read-only, then load the selected state (plays the movie)
           branch <n>                   play the branch to state n (from an earlier state on it)
@@ -43,7 +43,7 @@ def interactive():
     print("         Num7 saves a new state, Num8 loads the selected one.")
     print("         Num4 switches read-only (loading plays the movie) / read+write (re-records).")
     print("Commands: pause, resume, step [n], save, load [n], states, mode [ro|rw], play,")
-    print("          status, trace on|off,")
+    print("          status, hitboxes [on|off], trace on|off,")
     print("          project [save | new <path> | open <path> | saveas <path>]")
     while True:
         try:

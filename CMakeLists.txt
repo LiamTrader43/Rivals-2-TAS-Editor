@@ -38,6 +38,7 @@ endfunction()
 add_library(tas_dll SHARED
     proxy/proxy.cpp
     proxy/inject_main.cpp
+    proxy/display.h
     proxy/overlay.cpp
     proxy/states.cpp
     proxy/project.cpp

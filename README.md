@@ -25,6 +25,8 @@ branch, rewind and play back.
   select, double-click to load, right-click to play a branch.
 - **Projects (`.r2m`)**: one file per TAS (movie, states, mode), saved
   automatically.
+- **Hitboxes in any local match**: training mode's "Show hitboxes", in
+  versus too.
 - **Overlay panels** you can move, collapse and resize, like ImGui windows.
 - **Command-line controller** (`tools\tas.cmd`) for scripting steps, loads
   and playback.
@@ -117,7 +119,7 @@ hotkeys keep working.
 | Panel | What it does |
 | --- | --- |
 | **Player 1**, **Player 2** | That player's inputs for the next frames: left and right stick pads, buttons (Jump, Attack, Special, Strong, Shield, Parry, Grab, Taunt 1, Taunt 2) and Flick (hard stick directions). Shows the real controller's input too. |
-| **Save states & file** | The project (New, Open, Save, Save as), the save states (`<` `>` to pick, New, Load), the read-only/read+write switch, status messages, and **Reset panel layout**. |
+| **Save states & file** | **Hitboxes** on/off, **Reset layout**, the project (New, Open, Save, Save as), the save states (`<` `>` to pick, New, Load), the read-only/read+write switch, and status messages. |
 | **Branches** | The save states as a tree. See [Branches](#branches). |
 
 **While the overlay is shown, both players' inputs come from their panels,
@@ -130,6 +132,9 @@ again.
   does whatever your right stick does in game.
 - **Player 2** has to be a human player in the match (a joined controller;
   a virtual controller is fine), not a CPU.
+- **Hitboxes** turns on training mode's hitbox display in any local match,
+  versus included. It shows "(no match)" until a match has started, and
+  stays on between matches until you turn it off.
 
 **Moving panels around**, like ImGui windows:
 
@@ -142,7 +147,7 @@ again.
 - Clicking a panel brings it to the front.
 
 Where the panels are is remembered between sessions, relative to the game
-window. **Reset panel layout** puts them back to the default.
+window. **Reset layout** puts them back to the default.
 
 ## Projects (`.r2m`)
 
@@ -227,6 +232,7 @@ tools\tas.cmd step 10
 | `project` | Show the open project |
 | `project save` / `new <path>` / `open <path>` / `saveas <path>` | Manage projects |
 | `status` | Paused or running, frame, which frame advance is in use |
+| `hitboxes [on\|off]` | Show or hide hitboxes (toggles with no argument) |
 | `trace on\|off` | Detailed logging |
 
 It needs the Windows Python launcher (`py`); MSYS/Cygwin Pythons can't open
@@ -254,8 +260,11 @@ lasts until the game closes; `--watch` keeps it running for every launch.
   focused. Check that `Rivals2TAS.exe` said "Ready" (or look in the log).
 - **The overlay doesn't show**: press Num5 with the game in front, and use
   windowed or borderless mode.
-- **A panel is off-screen or tiny**: click **Reset panel layout** in the
+- **A panel is off-screen or tiny**: click **Reset layout** in the
   Save states & file panel (or delete `overlay.ini`).
+- **Hitboxes stays "(no match)"** during a match: the tool couldn't find
+  the game's settings object; the log says "found the game instance" when
+  it does.
 - **The status line says "Paused (proxy stepping)"**: the game's own frame
   advance wasn't found, so the tool is stepping the netcode itself. It
   still works, but the picture can stutter.

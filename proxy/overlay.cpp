@@ -13,6 +13,7 @@
 #include <commdlg.h>
 #include <objbase.h>
 
+#include "display.h"
 #include "playback.h"
 #include "project.h"
 #include "states.h"
@@ -227,7 +228,8 @@ Box ToggleBox(int i)
 }
 
 // Save states & file panel
-constexpr Box kResetLayout{ 12, 50, 276, 22 };
+constexpr Box kHitboxes{ 12, 50, 136, 22 };
+constexpr Box kResetLayout{ 152, 50, 136, 22 };
 constexpr Box kProjectNew{ 12, 102, 66, 22 };
 constexpr Box kProjectOpen{ 82, 102, 66, 22 };
 constexpr Box kProjectSave{ 152, 102, 66, 22 };
@@ -934,7 +936,11 @@ LRESULT CALLBACK InputProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
 void PaintStates(HWND window)
 {
     PaintPanel(window, "Save states & file", nullptr, kDim, [&](HDC dc) {
-        Button(dc, kResetLayout, "Reset panel layout");
+        // Training mode's "Show hitboxes", in any local match.
+        int hitboxes = display::Hitboxes();
+        Button(dc, kHitboxes, hitboxes < 0 ? "Hitboxes (no match)" : hitboxes ? "Hitboxes: on" : "Hitboxes: off",
+               hitboxes == 1);
+        Button(dc, kResetLayout, "Reset layout");
 
         // Project
         char project[200];
@@ -1059,7 +1065,9 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
-        if (kResetLayout.Contains(lx, ly))
+        if (kHitboxes.Contains(lx, ly))
+            display::SetHitboxes(display::Hitboxes() != 1);
+        else if (kResetLayout.Contains(lx, ly))
             ResetLayout();
         else if (kProjectNew.Contains(lx, ly))
         {
