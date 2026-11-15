@@ -1,0 +1,1497 @@
+// TAS overlay panels. See overlay.h.
+//
+// Each panel is a layered, topmost popup that never takes focus
+// (WS_EX_NOACTIVATE), so clicking one leaves the game focused and the
+// hotkeys keep working. Like an ImGui window, each has a title bar to drag
+// it by, an arrow to collapse it and a grip to resize it. They follow the
+// game window and hide whenever the game isn't in front. All drawing is
+// plain GDI, double-buffered.
+
+#include "overlay.h"
+
+#include <windows.h>
+#include <commdlg.h>
+#include <objbase.h>
+
+#include "playback.h"
+#include "project.h"
+#include "states.h"
+#include "timeline.h"
+
+#include <atomic>
+#include <cmath>
+#include <string>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace overlay
+{
+namespace
+{
+
+// --------------------------------------------------------------------------
+// Player input layout (decoded from captures; see docs/NOTES.md). Bits are
+// numbered LSB-first within each byte of the sampled input.
+// --------------------------------------------------------------------------
+
+struct Action
+{
+    const char* label;
+    int bit;
+};
+
+constexpr Action kActions[] = {
+    { "Jump", 76 },   { "Attack", 79 }, { "Special", 82 }, { "Strong", 81 },   { "Shield", 86 },
+    { "Parry", 73 },  { "Grab", 75 },   { "Taunt 1", 93 }, { "Taunt 2", 95 },
+};
+constexpr int kActionCount = sizeof(kActions) / sizeof(kActions[0]);
+constexpr int kShieldIndex = 4;
+constexpr int kFlickToggle = kActionCount;  // "Flick": hard stick direction
+constexpr int kToggleCount = kActionCount + 1;
+
+constexpr int kBitRightHard = 72;
+constexpr int kBitLeftHard = 74;
+constexpr int kBitDownHard = 78;
+constexpr int kBitUpHard = 92;
+constexpr int kActionBitsBegin = 72;
+constexpr int kActionBitsEnd = 96;  // control settings start here; never touched
+
+uint32_t GetBits(const uint8_t* bytes, int start, int width)
+{
+    uint32_t value = 0;
+    for (int i = 0; i < width; ++i)
+        value |= static_cast<uint32_t>((bytes[(start + i) / 8] >> ((start + i) % 8)) & 1) << i;
+    return value;
+}
+
+void PutBits(uint8_t* bytes, int start, int width, uint32_t value)
+{
+    for (int i = 0; i < width; ++i)
+    {
+        int k = start + i;
+        uint8_t mask = static_cast<uint8_t>(1u << (k % 8));
+        bytes[k / 8] = static_cast<uint8_t>(((value >> i) & 1) ? (bytes[k / 8] | mask) : (bytes[k / 8] & ~mask));
+    }
+}
+
+// The first 72 bits are eight analog axes, 9 bits each in stream order (the
+// bitwriter is MSB-first): a zero bit, a sign bit (1 = positive or zero),
+// then a 7-bit magnitude. -127..127. Re-encodes every captured controller
+// sample exactly.
+enum Axis
+{
+    kLeftX = 0,
+    kLeftY = 1,     // up = +
+    kRightX = 2,    // the right stick: the game applies the player's
+    kRightY = 3,    // right-stick setting (aerials, strongs, ...) itself
+    kLeftTrigger = 4,
+    kRightTrigger = 5,
+    kLeftXCopy = 6,  // the left stick again
+    kLeftYCopy = 7,
+    kAxisCount = 8,
+};
+constexpr int kAxisBits = 9;
+
+int GetAxis(const uint8_t* bytes, int axis)
+{
+    uint32_t field = 0;
+    for (int i = 0; i < kAxisBits; ++i)
+    {
+        int k = axis * kAxisBits + i;
+        field = (field << 1) | ((bytes[k / 8] >> (7 - k % 8)) & 1);
+    }
+    int magnitude = static_cast<int>(field & 0x7f);
+    return (field & 0x80) ? magnitude : -magnitude;
+}
+
+void PutAxis(uint8_t* bytes, int axis, int value)
+{
+    if (value > 127) value = 127;
+    if (value < -127) value = -127;
+    uint32_t field = (value >= 0 ? 0x80u : 0u) | static_cast<uint32_t>(value < 0 ? -value : value);
+    for (int i = 0; i < kAxisBits; ++i)
+    {
+        int k = axis * kAxisBits + i;
+        uint8_t mask = static_cast<uint8_t>(0x80u >> (k % 8));
+        bool set = (field >> (kAxisBits - 1 - i)) & 1;
+        bytes[k / 8] = static_cast<uint8_t>(set ? (bytes[k / 8] | mask) : (bytes[k / 8] & ~mask));
+    }
+}
+
+// --------------------------------------------------------------------------
+// State shared with the game thread
+// --------------------------------------------------------------------------
+
+// One input panel's player: what's set there, and that player's real input
+// for the live display.
+struct PlayerInput
+{
+    std::atomic<int> x{ 0 }, y{ 0 };   // left stick, -127..127, right / up = +
+    std::atomic<int> rx{ 0 }, ry{ 0 }; // right stick, same ranges
+    std::atomic<uint32_t> toggles{ 0 };  // bit i: kActions[i], or kFlickToggle
+    SRWLOCK liveLock = SRWLOCK_INIT;
+    uint8_t live[32] = {};
+    uint64_t liveBits = 0;
+    int dragPad = 0;  // 0: not dragging; 1: the left stick's pad; 2: the right stick's
+};
+PlayerInput g_players[kPlayers];
+
+std::atomic<bool> g_shown{ false };  // every panel (Num5)
+
+std::atomic<bool> g_paused{ false };
+std::atomic<bool> g_gameAdvance{ false };
+std::atomic<int> g_frame{ -1 };
+
+// --------------------------------------------------------------------------
+// Panels: player 1's and player 2's inputs, save states & file, branches.
+// Each is its own topmost popup with a title bar (drag: move; arrow or
+// double-click: collapse) and a resize grip in its bottom-right corner.
+// Where they are is kept relative to the game window, in
+// %LOCALAPPDATA%\Rivals2TAS\overlay.ini.
+// --------------------------------------------------------------------------
+
+enum PanelId
+{
+    kPlayer1Panel,  // = player index for the input panels
+    kPlayer2Panel,
+    kStatesPanel,
+    kBranchesPanel,
+    kPanelCount
+};
+
+struct Panel
+{
+    const char* name;  // in overlay.ini
+    int baseW, baseH;  // default size, logical pixels, title bar included
+    bool zooms;        // resizing zooms the content (a fixed layout); else the content area grows
+    HWND window = nullptr;
+    int x = 0, y = 0;  // logical pixels from the game window's client top-left
+    int w = 0, h = 0;  // logical pixels (expanded)
+    bool collapsed = false;
+    bool placed = false;  // has a position (saved, or from the default layout)
+};
+Panel g_panels[kPanelCount] = {
+    { "player1", 300, 398, true },
+    { "player2", 300, 398, true },
+    { "states", 300, 316, true },
+    { "branches", 360, 430, false },
+};
+int g_order[kPanelCount] = { kPlayer1Panel, kPlayer2Panel, kStatesPanel, kBranchesPanel };  // back to front
+
+// Moving or resizing a panel by its title bar or grip.
+struct ChromeDrag
+{
+    HWND window = nullptr;
+    bool resize = false;
+    POINT start{};  // cursor, screen pixels
+    int x = 0, y = 0, w = 0, h = 0;
+};
+ChromeDrag g_chrome;
+
+constexpr int kTitleBar = 24;  // logical pixels
+constexpr int kGrip = 14;
+constexpr float kMinPanelZoom = 0.6f;
+constexpr float kMaxPanelZoom = 2.5f;
+constexpr int kMinBranchesW = 260, kMinBranchesH = 220;
+constexpr int kGap = 8;      // between panels, default layout
+constexpr int kMargin = 16;  // from the game window's edge, default layout
+
+timeline::Info g_timelineInfo;  // from the last paint: node rects, buttons, zoom
+timeline::View g_timelineView;  // fit, or zoom + pan
+int g_timelineTicks = 0;
+// Dragging the tree around.
+bool g_timelineDragging = false;
+POINT g_dragStart{};
+float g_dragPanX = 0, g_dragPanY = 0;
+HWND g_game = nullptr;
+POINT g_origin{};       // the game window's client top-left, screen pixels
+float g_scale = 1.0f;   // the game window's DPI scale
+float g_unit = 1.0f;    // S(): the scale of the panel being painted or clicked
+
+struct Box
+{
+    int x, y, w, h;
+    bool Contains(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+};
+
+// Input panel
+constexpr Box kPad{ 12, 80, 130, 130 };
+constexpr Box kClear{ 156, 214, 132, 22 };
+constexpr Box kRightPad{ 12, 244, 84, 84 };
+
+Box ToggleBox(int i)
+{
+    return { 156 + (i % 2) * 68, 80 + (i / 2) * 26, 64, 22 };
+}
+
+// Save states & file panel
+constexpr Box kResetLayout{ 12, 50, 276, 22 };
+constexpr Box kProjectNew{ 12, 102, 66, 22 };
+constexpr Box kProjectOpen{ 82, 102, 66, 22 };
+constexpr Box kProjectSave{ 152, 102, 66, 22 };
+constexpr Box kProjectSaveAs{ 222, 102, 66, 22 };
+constexpr Box kStatePrevious{ 12, 172, 28, 22 };
+constexpr Box kStateLabel{ 44, 172, 212, 22 };
+constexpr Box kStateNext{ 260, 172, 28, 22 };
+constexpr Box kStateSave{ 12, 198, 136, 22 };
+constexpr Box kStateLoad{ 152, 198, 136, 22 };
+constexpr Box kMode{ 12, 224, 276, 22 };
+
+int S(int v)
+{
+    return static_cast<int>(v * g_unit + 0.5f);
+}
+
+RECT R(const Box& b)
+{
+    return { S(b.x), S(b.y), S(b.x + b.w), S(b.y + b.h) };
+}
+
+int Clamp(int v, int low, int high)
+{
+    return v < low ? low : v > high ? high : v;
+}
+
+int Round(float v)
+{
+    return static_cast<int>(lroundf(v));
+}
+
+Panel& PanelOf(HWND window)
+{
+    LONG_PTR id = GetWindowLongPtrW(window, GWLP_USERDATA);
+    return g_panels[id >= 0 && id < kPanelCount ? id : 0];
+}
+
+// How much the panel's content is zoomed (1 for the branches panel, whose
+// tree area grows instead).
+float Zoom(const Panel& panel)
+{
+    return panel.zooms ? static_cast<float>(panel.w) / panel.baseW : 1.0f;
+}
+
+float Unit(const Panel& panel)
+{
+    return g_scale * Zoom(panel);
+}
+
+const COLORREF kBackground = RGB(24, 24, 30);
+const COLORREF kBorder = RGB(80, 80, 92);
+const COLORREF kText = RGB(232, 232, 238);
+const COLORREF kDim = RGB(150, 150, 162);
+const COLORREF kAccent = RGB(255, 140, 40);
+const COLORREF kControl = RGB(46, 46, 56);
+const COLORREF kOnAccent = RGB(20, 20, 24);
+const COLORREF kTitle = RGB(40, 40, 50);
+const COLORREF kTitleActive = RGB(60, 60, 76);
+
+bool IsOurWindow(HWND window)
+{
+    if (!window)
+        return false;
+    for (const Panel& panel : g_panels)
+        if (window == panel.window)
+            return true;
+    return false;
+}
+
+// Redraws every panel (a click in one can change what another shows).
+void InvalidateAll()
+{
+    for (const Panel& panel : g_panels)
+        if (panel.window)
+            InvalidateRect(panel.window, nullptr, FALSE);
+}
+
+// --------------------------------------------------------------------------
+// Panel geometry and overlay.ini
+// --------------------------------------------------------------------------
+
+std::wstring LayoutPath()
+{
+    wchar_t base[MAX_PATH] = L"";
+    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    std::wstring folder = std::wstring(base) + L"\\Rivals2TAS";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    return folder + L"\\overlay.ini";
+}
+
+void ClampSize(Panel& panel)
+{
+    if (panel.zooms)
+    {
+        float zoom = static_cast<float>(panel.w) / panel.baseW;
+        zoom = zoom < kMinPanelZoom ? kMinPanelZoom : zoom > kMaxPanelZoom ? kMaxPanelZoom : zoom;
+        panel.w = Round(panel.baseW * zoom);
+        panel.h = Round(panel.baseH * zoom);
+    }
+    else
+    {
+        if (panel.w < kMinBranchesW)
+            panel.w = kMinBranchesW;
+        if (panel.h < kMinBranchesH)
+            panel.h = kMinBranchesH;
+    }
+}
+
+void SaveLayout()
+{
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, LayoutPath().c_str(), L"w") != 0 || !file)
+        return;
+    fprintf(file, "# Rivals 2 TAS overlay panels: name x y width height collapsed\n");
+    for (const Panel& panel : g_panels)
+        if (panel.placed)
+            fprintf(file, "%s %d %d %d %d %d\n", panel.name, panel.x, panel.y, panel.w, panel.h,
+                    panel.collapsed ? 1 : 0);
+    fclose(file);
+}
+
+void LoadLayout()
+{
+    for (Panel& panel : g_panels)
+    {
+        panel.w = panel.baseW;
+        panel.h = panel.baseH;
+    }
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, LayoutPath().c_str(), L"r") != 0 || !file)
+        return;
+    char line[256];
+    while (fgets(line, sizeof(line), file))
+    {
+        char name[32];
+        int x, y, w, h, collapsed;
+        if (sscanf_s(line, "%31s %d %d %d %d %d", name, static_cast<unsigned>(sizeof(name)), &x, &y, &w, &h,
+                     &collapsed) != 6)
+            continue;
+        for (Panel& panel : g_panels)
+        {
+            if (strcmp(panel.name, name) != 0)
+                continue;
+            panel.x = x;
+            panel.y = y;
+            panel.w = w;
+            panel.h = h;
+            panel.collapsed = collapsed != 0;
+            panel.placed = true;
+            ClampSize(panel);
+        }
+    }
+    fclose(file);
+}
+
+// Panels without a position yet: stacked down from the game window's
+// top-left corner, wrapping to a new column when the next one would run
+// past its bottom.
+void PlaceDefaults(const RECT& client)
+{
+    int bottom = Round(client.bottom / g_scale) - kMargin;
+    int x = kMargin, y = kMargin, columnWidth = 0;
+    for (Panel& panel : g_panels)
+    {
+        if (panel.placed)
+            continue;
+        if (y != kMargin && y + panel.h > bottom)
+        {
+            x += columnWidth + kGap;
+            y = kMargin;
+            columnWidth = 0;
+        }
+        panel.x = x;
+        panel.y = y;
+        panel.placed = true;
+        y += panel.h + kGap;
+        if (panel.w > columnWidth)
+            columnWidth = panel.w;
+    }
+}
+
+// The panel's window rectangle on screen. Its title bar is kept on the
+// screen so it can always be dragged back.
+RECT PanelRect(const Panel& panel)
+{
+    int width = Round(panel.w * g_scale);
+    int height = panel.collapsed ? Round(kTitleBar * Unit(panel)) : Round(panel.h * g_scale);
+    int left = g_origin.x + Round(panel.x * g_scale);
+    int top = g_origin.y + Round(panel.y * g_scale);
+    int screenX = GetSystemMetrics(SM_XVIRTUALSCREEN), screenY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int screenW = GetSystemMetrics(SM_CXVIRTUALSCREEN), screenH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    int keep = Round(48 * g_scale);
+    left = Clamp(left, screenX - width + keep, screenX + screenW - keep);
+    top = Clamp(top, screenY, screenY + screenH - Round(kTitleBar * Unit(panel)));
+    return { left, top, left + width, top + height };
+}
+
+// Moves/sizes the panel's window to where the panel says (and shows it).
+void Place(const Panel& panel)
+{
+    if (!panel.window)
+        return;
+    RECT r = PanelRect(panel);
+    SetWindowPos(panel.window, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void BringToFront(const Panel& panel)
+{
+    int id = static_cast<int>(&panel - g_panels);
+    int at = 0;
+    while (at < kPanelCount && g_order[at] != id)
+        ++at;
+    for (; at + 1 < kPanelCount; ++at)
+        g_order[at] = g_order[at + 1];
+    g_order[kPanelCount - 1] = id;
+    SetWindowPos(panel.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void ToggleCollapsed(Panel& panel)
+{
+    panel.collapsed = !panel.collapsed;
+    Place(panel);
+    InvalidateRect(panel.window, nullptr, FALSE);
+    SaveLayout();
+}
+
+void ResetLayout()
+{
+    for (Panel& panel : g_panels)
+    {
+        panel.w = panel.baseW;
+        panel.h = panel.baseH;
+        panel.collapsed = false;
+        panel.placed = false;  // the next Layout() places them
+    }
+    SaveLayout();
+}
+
+// --------------------------------------------------------------------------
+// Drawing
+// --------------------------------------------------------------------------
+
+void Fill(HDC dc, const RECT& r, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+}
+
+void Frame(HDC dc, const RECT& r, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    FrameRect(dc, &r, brush);
+    DeleteObject(brush);
+}
+
+void Text(HDC dc, const char* text, RECT r, COLORREF color, UINT format = DT_LEFT | DT_VCENTER | DT_SINGLELINE)
+{
+    SetTextColor(dc, color);
+    DrawTextA(dc, text, -1, &r, format | DT_NOPREFIX);
+}
+
+void Button(HDC dc, const Box& box, const char* label, bool on = false)
+{
+    RECT r = R(box);
+    Fill(dc, r, on ? kAccent : kControl);
+    Frame(dc, r, kBorder);
+    Text(dc, label, r, on ? kOnAccent : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void FillPolygon(HDC dc, const POINT* points, int count, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    Polygon(dc, points, count);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+// The title bar (collapse arrow, title, `right` text at its right end), the
+// border and the resize grip, over whatever the panel painted. g_unit must
+// be the panel's.
+void DrawChrome(HDC dc, int width, int height, const Panel& panel, const char* title, const char* right,
+                COLORREF rightColor)
+{
+    int bar = S(kTitleBar);
+    Fill(dc, { 0, 0, width, bar }, g_chrome.window == panel.window ? kTitleActive : kTitle);
+
+    // Arrow: pointing down when expanded, right when collapsed.
+    int cx = bar / 2, cy = bar / 2, r = S(5);
+    POINT down[3] = { { cx - r, cy - r / 2 }, { cx + r, cy - r / 2 }, { cx, cy + r * 2 / 3 } };
+    POINT side[3] = { { cx - r / 2, cy - r }, { cx - r / 2, cy + r }, { cx + r * 2 / 3, cy } };
+    FillPolygon(dc, panel.collapsed ? side : down, 3, kText);
+
+    HFONT bold = CreateFontW(-S(14), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                             L"Segoe UI");
+    HFONT normal = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                              L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, normal);
+    SetBkMode(dc, TRANSPARENT);
+    int titleRight = width - S(8);
+    if (right && *right)
+    {
+        SIZE size{};
+        GetTextExtentPoint32A(dc, right, static_cast<int>(strlen(right)), &size);
+        Text(dc, right, { width - S(8) - size.cx, 0, width - S(8), bar }, rightColor);
+        titleRight = width - S(16) - size.cx;
+    }
+    SelectObject(dc, bold);
+    Text(dc, title, { bar, 0, titleRight, bar }, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, oldFont);
+    DeleteObject(bold);
+    DeleteObject(normal);
+
+    Frame(dc, { 0, 0, width, height }, kBorder);
+    if (!panel.collapsed)
+    {
+        Fill(dc, { 1, bar - 1, width - 1, bar }, kBorder);
+        int g = S(kGrip);
+        POINT grip[3] = { { width - 1, height - g }, { width - 1, height - 1 }, { width - g, height - 1 } };
+        FillPolygon(dc, grip, 3, kBorder);
+    }
+}
+
+// A stick pad: the circle, crosshair and the stick's position (-127..127, up = +).
+void DrawPad(HDC dc, RECT pad, int x, int y)
+{
+    Fill(dc, pad, RGB(34, 34, 42));
+    Frame(dc, pad, kBorder);
+    HPEN grid = CreatePen(PS_SOLID, 1, RGB(64, 64, 76));
+    HGDIOBJ oldPen = SelectObject(dc, grid);
+    MoveToEx(dc, (pad.left + pad.right) / 2, pad.top, nullptr);
+    LineTo(dc, (pad.left + pad.right) / 2, pad.bottom);
+    MoveToEx(dc, pad.left, (pad.top + pad.bottom) / 2, nullptr);
+    LineTo(dc, pad.right, (pad.top + pad.bottom) / 2);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, pad.left + 1, pad.top + 1, pad.right - 1, pad.bottom - 1);
+    int px = pad.left + (x + 127) * (pad.right - pad.left - 1) / 254;
+    int py = pad.top + (127 - y) * (pad.bottom - pad.top - 1) / 254;
+    HPEN line = CreatePen(PS_SOLID, S(2), kAccent);
+    SelectObject(dc, line);
+    MoveToEx(dc, (pad.left + pad.right) / 2, (pad.top + pad.bottom) / 2, nullptr);
+    LineTo(dc, px, py);
+    HBRUSH dot = CreateSolidBrush(kAccent);
+    SelectObject(dc, dot);
+    Ellipse(dc, px - S(5), py - S(5), px + S(5), py + S(5));
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(dot);
+    DeleteObject(line);
+    DeleteObject(grid);
+}
+
+void DescribeLive(PlayerInput& player, char* out, size_t size)
+{
+    uint8_t live[32];
+    uint64_t bits;
+    AcquireSRWLockShared(&player.liveLock);
+    memcpy(live, player.live, sizeof(live));
+    bits = player.liveBits;
+    ReleaseSRWLockShared(&player.liveLock);
+    if (bits < kActionBitsEnd)
+    {
+        snprintf(out, size, "Controller: (no input yet)");
+        return;
+    }
+    int n = snprintf(out, size, "Controller: stick %d, %d", GetAxis(live, kLeftX), GetAxis(live, kLeftY));
+    int rx = GetAxis(live, kRightX), ry = GetAxis(live, kRightY);
+    if (rx <= -8 || rx >= 8 || ry <= -8 || ry >= 8)  // past a resting stick's drift
+        n += snprintf(out + n, size - n, ", right stick %d, %d", rx, ry);
+    for (int bit = kActionBitsBegin; bit < kActionBitsEnd && n > 0 && static_cast<size_t>(n) < size; ++bit)
+    {
+        if (!GetBits(live, bit, 1))
+            continue;
+        const char* name = nullptr;
+        for (const Action& action : kActions)
+            if (action.bit == bit)
+                name = action.label;
+        if (bit == kBitRightHard) name = "Flick right";
+        if (bit == kBitLeftHard) name = "Flick left";
+        if (bit == kBitDownHard) name = "Flick down";
+        if (bit == kBitUpHard) name = "Flick up";
+        n += name ? snprintf(out + n, size - n, ", %s", name) : snprintf(out + n, size - n, ", bit %d", bit);
+    }
+}
+
+void StatusLine(char* out, size_t size)
+{
+    int frame = g_frame;
+    if (frame < 0)
+        snprintf(out, size, "No match running");
+    else if (g_paused)
+        snprintf(out, size, "Paused%s  -  frame %d", g_gameAdvance ? "" : " (proxy stepping)", frame);
+    else
+        snprintf(out, size, "Running  -  frame %d", frame);
+}
+
+// Double-buffered painting of a fixed-layout panel: `draw` paints the
+// content (below the status line) into a memory DC with the normal font
+// selected; the title bar goes on top. A collapsed panel is just its title
+// bar.
+template <typename Draw>
+void PaintPanel(HWND window, const char* title, const char* right, COLORREF rightColor, Draw draw)
+{
+    Panel& panel = PanelOf(window);
+    g_unit = Unit(panel);
+    PAINTSTRUCT ps;
+    HDC screen = BeginPaint(window, &ps);
+    RECT client;
+    GetClientRect(window, &client);
+    int width = client.right, height = client.bottom;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HFONT font = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                             L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+
+    Fill(dc, { 0, 0, width, height }, kBackground);
+    if (!panel.collapsed)
+    {
+        char status[96];
+        StatusLine(status, sizeof(status));
+        Text(dc, status, { S(12), S(26), S(288), S(46) }, g_paused ? kAccent : kDim);
+        draw(dc);
+    }
+    DrawChrome(dc, width, height, panel, title, right, rightColor);
+
+    BitBlt(screen, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(font);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    EndPaint(window, &ps);
+}
+
+// --------------------------------------------------------------------------
+// What every panel's window does the same way: never take focus, the
+// layout timer, the title bar and the resize grip. True if it handled the
+// message (`*result` is the answer).
+// --------------------------------------------------------------------------
+
+void Layout();
+
+bool CommonMessage(HWND window, UINT message, WPARAM, LPARAM lParam, LRESULT* result)
+{
+    Panel& panel = PanelOf(window);
+    g_unit = Unit(panel);
+    *result = 0;
+    RECT client;
+    GetClientRect(window, &client);
+    auto inGrip = [&](POINT p) {
+        return !panel.collapsed && p.x >= client.right - S(kGrip) && p.y >= client.bottom - S(kGrip);
+    };
+    switch (message)
+    {
+    case WM_MOUSEACTIVATE:
+        *result = MA_NOACTIVATE;  // never take focus from the game
+        return true;
+    case WM_ERASEBKGND:
+        *result = 1;
+        return true;
+    case WM_TIMER:
+        Layout();  // the timer lives on player 1's panel
+        return true;
+    case WM_SETCURSOR:
+    {
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(window, &p);
+        if ((g_chrome.window == window && g_chrome.resize) || (LOWORD(lParam) == HTCLIENT && inGrip(p)))
+        {
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32642)));  // IDC_SIZENWSE
+            *result = TRUE;
+            return true;
+        }
+        return false;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    {
+        POINT p{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+        bool inTitle = p.y < S(kTitleBar);
+        BringToFront(panel);
+        if (message == WM_RBUTTONDOWN)
+            return inTitle;
+        if (inTitle && (message == WM_LBUTTONDBLCLK || p.x < S(kTitleBar)))
+        {
+            ToggleCollapsed(panel);  // the arrow, or a double-click on the title
+            return true;
+        }
+        if (!inTitle && !inGrip(p))
+            return false;
+        g_chrome.window = window;
+        g_chrome.resize = !inTitle;
+        GetCursorPos(&g_chrome.start);
+        g_chrome.x = panel.x;
+        g_chrome.y = panel.y;
+        g_chrome.w = panel.w;
+        g_chrome.h = panel.h;
+        SetCapture(window);
+        InvalidateRect(window, nullptr, FALSE);
+        return true;
+    }
+    case WM_MOUSEMOVE:
+    {
+        if (g_chrome.window != window)
+            return false;
+        POINT now;
+        GetCursorPos(&now);
+        float dx = (now.x - g_chrome.start.x) / g_scale, dy = (now.y - g_chrome.start.y) / g_scale;
+        if (g_chrome.resize)
+        {
+            if (panel.zooms)
+            {
+                // Keeps its shape: the corner's movement along the diagonal.
+                float zoom = (g_chrome.w + dx + g_chrome.h + dy) / static_cast<float>(panel.baseW + panel.baseH);
+                panel.w = Round(panel.baseW * zoom);
+            }
+            else
+            {
+                panel.w = g_chrome.w + Round(dx);
+                panel.h = g_chrome.h + Round(dy);
+            }
+            ClampSize(panel);
+        }
+        else
+        {
+            panel.x = g_chrome.x + Round(dx);
+            panel.y = g_chrome.y + Round(dy);
+        }
+        Place(panel);
+        InvalidateRect(window, nullptr, FALSE);
+        return true;
+    }
+    case WM_LBUTTONUP:
+        if (g_chrome.window != window)
+            return false;
+        g_chrome.window = nullptr;
+        ReleaseCapture();
+        InvalidateRect(window, nullptr, FALSE);
+        SaveLayout();
+        return true;
+    case WM_CAPTURECHANGED:
+        if (g_chrome.window == window && reinterpret_cast<HWND>(lParam) != window)
+        {
+            g_chrome.window = nullptr;
+            InvalidateRect(window, nullptr, FALSE);
+            SaveLayout();
+        }
+        return false;
+    }
+    return false;
+}
+
+// --------------------------------------------------------------------------
+// Input panels (player 1 and player 2)
+// --------------------------------------------------------------------------
+
+void PaintInput(HWND window, int index)
+{
+    PlayerInput& player = g_players[index];
+    char title[32];
+    snprintf(title, sizeof(title), "Player %d", index + 1);
+    PaintPanel(window, title, nullptr, kDim, [&](HDC dc) {
+        Text(dc, "These inputs replace this player's controller", { S(12), S(50), S(288), S(70) }, kDim);
+
+        // Stick pads
+        int x = player.x, y = player.y;
+        DrawPad(dc, R(kPad), x, y);
+        char stick[64];
+        snprintf(stick, sizeof(stick), "Stick  X %d   Y %d", x, y);
+        Text(dc, stick, { S(12), S(214), S(150), S(236) }, kText);
+
+        int rx = player.rx, ry = player.ry;
+        DrawPad(dc, R(kRightPad), rx, ry);
+        int textLeft = kRightPad.x + kRightPad.w + 10;
+        Text(dc, "Right stick", { S(textLeft), S(kRightPad.y), S(288), S(kRightPad.y + 20) }, kText);
+        snprintf(stick, sizeof(stick), "X %d   Y %d", rx, ry);
+        Text(dc, stick, { S(textLeft), S(kRightPad.y + 20), S(288), S(kRightPad.y + 40) }, kText);
+        Text(dc, "Uses your right-stick setting",
+             { S(textLeft), S(kRightPad.y + 42), S(288), S(kRightPad.y + kRightPad.h + 4) }, kDim,
+             DT_LEFT | DT_WORDBREAK);
+
+        // Toggles
+        uint32_t toggles = player.toggles;
+        for (int i = 0; i < kToggleCount; ++i)
+        {
+            Box box = ToggleBox(i);
+            Button(dc, box, i == kFlickToggle ? "Flick" : kActions[i].label, (toggles >> i) & 1);
+        }
+        Button(dc, kClear, "Clear all");
+
+        // Live controller input
+        char live[256];
+        DescribeLive(player, live, sizeof(live));
+        Text(dc, live, { S(12), S(334), S(288), S(370) }, kDim, DT_LEFT | DT_WORDBREAK);
+
+        Text(dc, "Right-click a pad: center  -  Num9 step  -  Num6 resume", { S(12), S(372), S(288), S(392) },
+             kDim);
+    });
+}
+
+void SetStickFromPoint(PlayerInput& player, int pad, int lx, int ly)
+{
+    const Box& box = pad == 2 ? kRightPad : kPad;
+    int x = (lx - box.x) * 254 / box.w - 127;
+    int y = 127 - (ly - box.y) * 254 / box.h;
+    auto snap = [](int v) {
+        if (v > 127) v = 127;
+        if (v < -127) v = -127;
+        if (v > -10 && v < 10) v = 0;  // easy to hit center
+        if (v > 117) v = 127;          // and the edges
+        if (v < -117) v = -127;
+        return v;
+    };
+    (pad == 2 ? player.rx : player.x) = snap(x);
+    (pad == 2 ? player.ry : player.y) = snap(y);
+}
+
+LRESULT CALLBACK InputProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    int lx = static_cast<int>(static_cast<short>(LOWORD(lParam)) / g_unit);
+    int ly = static_cast<int>(static_cast<short>(HIWORD(lParam)) / g_unit);
+    int index = static_cast<int>(&PanelOf(window) - g_panels);
+    if (index < 0 || index >= kPlayers)
+        return DefWindowProcW(window, message, wParam, lParam);
+    PlayerInput& player = g_players[index];
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintInput(window, index);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
+        if (kPad.Contains(lx, ly) || kRightPad.Contains(lx, ly))
+        {
+            player.dragPad = kPad.Contains(lx, ly) ? 1 : 2;
+            SetCapture(window);
+            SetStickFromPoint(player, player.dragPad, lx, ly);
+        }
+        else if (kClear.Contains(lx, ly))
+        {
+            player.toggles = 0;
+            player.x = 0;
+            player.y = 0;
+            player.rx = 0;
+            player.ry = 0;
+        }
+        else
+        {
+            for (int i = 0; i < kToggleCount; ++i)
+                if (ToggleBox(i).Contains(lx, ly))
+                    player.toggles ^= 1u << i;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (player.dragPad)
+        {
+            SetStickFromPoint(player, player.dragPad, lx, ly);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (player.dragPad)
+        {
+            player.dragPad = 0;
+            ReleaseCapture();
+        }
+        return 0;
+    case WM_RBUTTONDOWN:
+        if (kPad.Contains(lx, ly))
+        {
+            player.x = 0;
+            player.y = 0;
+        }
+        else if (kRightPad.Contains(lx, ly))
+        {
+            player.rx = 0;
+            player.ry = 0;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// Save states & file panel: the project, its save states, the movie mode.
+// --------------------------------------------------------------------------
+
+void PaintStates(HWND window)
+{
+    PaintPanel(window, "Save states & file", nullptr, kDim, [&](HDC dc) {
+        Button(dc, kResetLayout, "Reset panel layout");
+
+        // Project
+        char project[200];
+        project::Describe(project, sizeof(project));
+        Text(dc, project, { S(12), S(80), S(288), S(100) }, kText,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        Button(dc, kProjectNew, "New");
+        Button(dc, kProjectOpen, "Open");
+        Button(dc, kProjectSave, "Save");
+        Button(dc, kProjectSaveAs, "Save as");
+        char projectMessage[200];
+        project::Message(projectMessage, sizeof(projectMessage));
+        Text(dc, projectMessage, { S(12), S(128), S(288), S(146) }, kDim,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // Save states (the project's)
+        Text(dc, "Save states", { S(12), S(150), S(288), S(170) }, kText);
+        Button(dc, kStatePrevious, "<");
+        Button(dc, kStateNext, ">");
+        Button(dc, kStateSave, "New (Num7)");
+        Button(dc, kStateLoad, "Load (Num8)");
+        char label[128];
+        if (!states::Label(states::Selected(), label, sizeof(label)))
+            strcpy_s(label, "No save states yet");
+        RECT labelRect = R(kStateLabel);
+        Frame(dc, labelRect, kBorder);
+        Text(dc, label, labelRect, kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        // Movie mode: read-only plays the movie from a loaded state; read+write
+        // records it.
+        bool readOnly = project::ReadOnly();
+        Button(dc, kMode,
+               readOnly ? "Read-only: loading plays the movie (Num4)" : "Read+write: loading re-records (Num4)",
+               readOnly);
+
+        char message[160];
+        states::LastMessage(message, sizeof(message));
+        Text(dc, message, { S(12), S(250), S(288), S(268) }, kDim,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        char playbackText[160];
+        playback::Describe(playbackText, sizeof(playbackText));
+        Text(dc, playbackText, { S(12), S(268), S(288), S(286) }, playback::Active() ? kAccent : kDim,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        Text(dc, "Num5: show/hide all panels", { S(12), S(290), S(288), S(310) }, kDim);
+    });
+}
+
+// --------------------------------------------------------------------------
+// Project file dialogs (modal on the overlay's thread; the game keeps running)
+// --------------------------------------------------------------------------
+
+// Asks where to create or save a project. Empty if cancelled.
+std::wstring AskSavePath(const wchar_t* title)
+{
+    wchar_t file[MAX_PATH] = L"";
+    std::wstring folder = project::Folder();
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_panels[kStatesPanel].window;
+    ofn.lpstrFilter = L"TAS project (*.r2m)\0*.r2m\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = folder.c_str();
+    ofn.lpstrTitle = title;
+    ofn.lpstrDefExt = L"r2m";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    return GetSaveFileNameW(&ofn) ? file : L"";
+}
+
+// Asks for a project to open, or .r2state files to add to this one.
+std::vector<std::wstring> AskOpenPaths()
+{
+    std::vector<wchar_t> buffer(32768, L'\0');
+    std::wstring folder = project::Folder();
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_panels[kStatesPanel].window;
+    ofn.lpstrFilter = L"TAS project (*.r2m)\0*.r2m\0Save states to add to this project (*.r2state)\0*.r2state\0";
+    ofn.lpstrFile = buffer.data();
+    ofn.nMaxFile = static_cast<DWORD>(buffer.size());
+    ofn.lpstrInitialDir = folder.c_str();
+    ofn.lpstrTitle = L"Open TAS project";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_ALLOWMULTISELECT;
+    std::vector<std::wstring> paths;
+    if (!GetOpenFileNameW(&ofn))
+        return paths;
+    // One file: its full path. Several: the folder, then each name.
+    std::wstring first = buffer.data();
+    const wchar_t* next = buffer.data() + first.size() + 1;
+    if (!*next)
+        paths.push_back(first);
+    for (; *next; next += wcslen(next) + 1)
+        paths.push_back(first + L"\\" + next);
+    return paths;
+}
+
+bool EndsWith(const std::wstring& text, const wchar_t* suffix)
+{
+    size_t n = wcslen(suffix);
+    return text.size() >= n && _wcsicmp(text.c_str() + text.size() - n, suffix) == 0;
+}
+
+void OpenFromDialog()
+{
+    std::vector<std::wstring> paths = AskOpenPaths();
+    if (paths.size() == 1 && EndsWith(paths[0], L".r2m"))
+        project::Open(paths[0]);
+    else if (!paths.empty())
+        project::ImportStates(paths);
+}
+
+LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    int lx = static_cast<int>(static_cast<short>(LOWORD(lParam)) / g_unit);
+    int ly = static_cast<int>(static_cast<short>(HIWORD(lParam)) / g_unit);
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintStates(window);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
+        if (kResetLayout.Contains(lx, ly))
+            ResetLayout();
+        else if (kProjectNew.Contains(lx, ly))
+        {
+            std::wstring path = AskSavePath(L"New TAS project");
+            if (!path.empty())
+                project::New(path);
+        }
+        else if (kProjectOpen.Contains(lx, ly))
+            OpenFromDialog();
+        else if (kProjectSave.Contains(lx, ly))
+            project::SaveNow();
+        else if (kProjectSaveAs.Contains(lx, ly))
+        {
+            std::wstring path = AskSavePath(L"Save TAS project as");
+            if (!path.empty())
+                project::SaveAs(path);
+        }
+        else if (kStatePrevious.Contains(lx, ly))
+            states::SelectRelative(-1);
+        else if (kStateNext.Contains(lx, ly))
+            states::SelectRelative(1);
+        else if (kStateSave.Contains(lx, ly))
+            states::RequestSave();
+        else if (kStateLoad.Contains(lx, ly))
+            states::RequestLoad(-1);
+        else if (kMode.Contains(lx, ly))
+            playback::ToggleMode();
+        InvalidateAll();
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// Placement: every panel where it was put, relative to the game window,
+// shown while the overlay is on (Num5) and the game is in front. Runs on a
+// 50 ms timer.
+// --------------------------------------------------------------------------
+
+void FindGameWindow()
+{
+    if (g_game && IsWindow(g_game))
+        return;
+    struct Search
+    {
+        HWND best;
+        LONG area;
+    } search{ nullptr, 0 };
+    EnumWindows(
+        [](HWND candidate, LPARAM param) -> BOOL {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(candidate, &pid);
+            if (pid != GetCurrentProcessId() || IsOurWindow(candidate) || !IsWindowVisible(candidate))
+                return TRUE;
+            RECT r;
+            GetClientRect(candidate, &r);
+            auto* s = reinterpret_cast<Search*>(param);
+            if (r.right * r.bottom > s->area)
+            {
+                s->area = r.right * r.bottom;
+                s->best = candidate;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    g_game = search.best;
+}
+
+void Layout()
+{
+    FindGameWindow();
+    DWORD foregroundPid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
+    bool gameInFront = g_game && !IsIconic(g_game) && foregroundPid == GetCurrentProcessId();
+    ++g_timelineTicks;
+    if (!gameInFront || !g_shown)
+    {
+        if (g_chrome.window)
+            ReleaseCapture();
+        for (const Panel& panel : g_panels)
+            if (panel.window && IsWindowVisible(panel.window))
+                ShowWindow(panel.window, SW_HIDE);
+        return;
+    }
+
+    UINT dpi = GetDpiForWindow(g_game);
+    g_scale = dpi ? dpi / 96.0f : 1.0f;
+    g_origin = { 0, 0 };
+    ClientToScreen(g_game, &g_origin);
+    RECT client{};
+    GetClientRect(g_game, &client);
+    PlaceDefaults(client);
+
+    for (int id : g_order)  // back to front: the last one placed ends up on top
+    {
+        const Panel& panel = g_panels[id];
+        if (!panel.window)
+            continue;
+        Place(panel);
+        // The branches panel draws GDI+ antialiased; 5 times a second is plenty.
+        if (id != kBranchesPanel || g_timelineTicks % 4 == 0)
+            InvalidateRect(panel.window, nullptr, FALSE);
+    }
+}
+
+// --------------------------------------------------------------------------
+// Branches panel: the project's states as a tree (timeline.cpp draws it).
+// --------------------------------------------------------------------------
+
+void PaintTimeline(HWND window)
+{
+    Panel& panel = PanelOf(window);
+    g_unit = Unit(panel);
+    PAINTSTRUCT ps;
+    HDC screen = BeginPaint(window, &ps);
+    RECT client;
+    GetClientRect(window, &client);
+    int width = client.right, height = client.bottom;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+
+    std::vector<timeline::Node> nodes;
+    for (const project::TreeNode& node : project::StateTree())
+        nodes.push_back({ node.index, node.parent, node.frame, node.onMovie });
+    int branches = 0;
+    for (const timeline::Node& node : nodes)
+    {
+        bool leaf = true;
+        for (const timeline::Node& other : nodes)
+            if (other.parent == node.index)
+                leaf = false;
+        branches += leaf ? 1 : 0;
+    }
+    if (panel.collapsed)
+        Fill(dc, { 0, 0, width, height }, kBackground);
+    else
+        timeline::Paint(dc, width, height, g_scale, nodes, project::Selected(), g_timelineView, &g_timelineInfo);
+    char counts[64];
+    snprintf(counts, sizeof(counts), "%d state%s, %d branch%s", static_cast<int>(nodes.size()),
+             nodes.size() == 1 ? "" : "s", branches, branches == 1 ? "" : "es");
+    DrawChrome(dc, width, height, panel, "Branches", counts, kDim);
+
+    BitBlt(screen, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    EndPaint(window, &ps);
+}
+
+int TimelineHit(POINT point)
+{
+    for (const timeline::Hit& hit : g_timelineInfo.nodes)
+        if (PtInRect(&hit.rect, point))
+            return hit.index;
+    return -1;
+}
+
+// Leaves fit mode, keeping the tree where it is on screen.
+void TimelineManual()
+{
+    if (!g_timelineView.fit)
+        return;
+    g_timelineView.fit = false;
+    g_timelineView.zoom = g_timelineInfo.zoom;
+    g_timelineView.panX = g_timelineInfo.originX - g_timelineInfo.area.left;
+    g_timelineView.panY = g_timelineInfo.originY - g_timelineInfo.area.top;
+}
+
+// Zooms by `factor`, keeping the tree point under `at` (panel pixels) still.
+void TimelineZoom(float factor, POINT at)
+{
+    TimelineManual();
+    float zoom = g_timelineView.zoom * factor;
+    if (zoom < timeline::kMinZoom)
+        zoom = timeline::kMinZoom;
+    if (zoom > timeline::kMaxZoom)
+        zoom = timeline::kMaxZoom;
+    float originX = g_timelineInfo.area.left + g_timelineView.panX;
+    float originY = g_timelineInfo.area.top + g_timelineView.panY;
+    float ratio = zoom / g_timelineView.zoom;
+    originX = at.x - (at.x - originX) * ratio;
+    originY = at.y - (at.y - originY) * ratio;
+    g_timelineView.zoom = zoom;
+    g_timelineView.panX = originX - g_timelineInfo.area.left;
+    g_timelineView.panY = originY - g_timelineInfo.area.top;
+    // Keep the info in step until the next paint (several wheel notches).
+    g_timelineInfo.zoom = zoom;
+    g_timelineInfo.originX = originX;
+    g_timelineInfo.originY = originY;
+}
+
+POINT AreaCenter()
+{
+    const RECT& a = g_timelineInfo.area;
+    return { (a.left + a.right) / 2, (a.top + a.bottom) / 2 };
+}
+
+LRESULT CALLBACK TimelineProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    POINT point{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintTimeline(window);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    {
+        if (message == WM_LBUTTONDOWN)
+        {
+            if (PtInRect(&g_timelineInfo.zoomIn, point))
+                TimelineZoom(1.25f, AreaCenter());
+            else if (PtInRect(&g_timelineInfo.zoomOut, point))
+                TimelineZoom(0.8f, AreaCenter());
+            else if (PtInRect(&g_timelineInfo.fit, point))
+                g_timelineView.fit = true;
+            else if (int index = TimelineHit(point); index >= 0)
+                project::Select(index);
+            else if (PtInRect(&g_timelineInfo.area, point))
+                message = WM_RBUTTONDOWN;  // empty space: drag
+            if (message == WM_LBUTTONDOWN)
+            {
+                InvalidateRect(window, nullptr, FALSE);
+                InvalidateAll();
+                return 0;
+            }
+        }
+        // Right-click a state: play the branch to it.
+        if (message == WM_RBUTTONDOWN)
+        {
+            if (int index = TimelineHit(point); index >= 0)
+            {
+                playback::PlayBranch(index);
+                InvalidateRect(window, nullptr, FALSE);
+                InvalidateAll();
+                return 0;
+            }
+        }
+        // Drag the tree around (right or left button on empty space).
+        if (!PtInRect(&g_timelineInfo.area, point))
+            return 0;
+        TimelineManual();
+        g_timelineDragging = true;
+        g_dragStart = point;
+        g_dragPanX = g_timelineView.panX;
+        g_dragPanY = g_timelineView.panY;
+        SetCapture(window);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (g_timelineDragging)
+        {
+            g_timelineView.panX = g_dragPanX + (point.x - g_dragStart.x);
+            g_timelineView.panY = g_dragPanY + (point.y - g_dragStart.y);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_RBUTTONUP:
+        if (g_timelineDragging)
+        {
+            g_timelineDragging = false;
+            ReleaseCapture();
+        }
+        return 0;
+    case WM_LBUTTONDBLCLK:
+    {
+        int index = TimelineHit(point);
+        if (index >= 0)
+        {
+            project::Select(index);  // select and load
+            states::RequestLoad(index);
+        }
+        else if (PtInRect(&g_timelineInfo.area, point))
+        {
+            g_timelineView.fit = true;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+        InvalidateAll();
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+    {
+        // Windows sends the wheel to the window under the cursor (the
+        // default "scroll inactive windows" setting), even though this one
+        // never has focus. The point is in screen coordinates.
+        ScreenToClient(window, &point);
+        int notches = GET_WHEEL_DELTA_WPARAM(wParam);
+        TimelineZoom(static_cast<float>(pow(1.15, notches / 120.0)), point);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    }
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// The window thread
+// --------------------------------------------------------------------------
+
+HWND CreatePanel(const wchar_t* className, const wchar_t* title, PanelId id)
+{
+    const Panel& panel = g_panels[id];
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, className,
+                                  title, WS_POPUP, 0, 0, panel.baseW, panel.baseH, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    if (window)
+    {
+        SetWindowLongPtrW(window, GWLP_USERDATA, id);
+        SetLayeredWindowAttributes(window, 0, 238, LWA_ALPHA);
+    }
+    g_panels[id].window = window;
+    return window;
+}
+
+void RegisterPanelClass(const wchar_t* name, WNDPROC proc)
+{
+    WNDCLASSW wc{};
+    wc.style = CS_DBLCLKS;  // double-click a title bar: collapse
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+    wc.lpszClassName = name;
+    RegisterClassW(&wc);
+}
+
+DWORD WINAPI WindowThread(LPVOID)
+{
+    // The file dialogs need COM on this thread.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    timeline::Startup();
+    LoadLayout();
+    RegisterPanelClass(L"Rivals2TasInput", InputProc);
+    RegisterPanelClass(L"Rivals2TasStates", StatesProc);
+    RegisterPanelClass(L"Rivals2TasTimeline", TimelineProc);
+
+    if (!CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 1", kPlayer1Panel))
+        return 1;
+    CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 2", kPlayer2Panel);
+    CreatePanel(L"Rivals2TasStates", L"Rivals 2 TAS - Save states & file", kStatesPanel);
+    CreatePanel(L"Rivals2TasTimeline", L"Rivals 2 TAS - Branches", kBranchesPanel);
+    SetTimer(g_panels[kPlayer1Panel].window, 1, 50, nullptr);  // Layout()
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return 0;
+}
+
+}  // namespace
+
+void Start()
+{
+    if (HANDLE thread = CreateThread(nullptr, 0, WindowThread, nullptr, 0, nullptr))
+        CloseHandle(thread);
+}
+
+void Toggle()
+{
+    g_shown = !g_shown;
+}
+
+bool InputShown(int player)
+{
+    return player >= 0 && player < kPlayers && g_shown;
+}
+
+bool OverrideActive(int player)
+{
+    return InputShown(player);
+}
+
+void ApplyTo(int index, uint8_t* bytes, uint64_t bits)
+{
+    if (index < 0 || index >= kPlayers || bits < static_cast<uint64_t>(kActionBitsEnd))
+        return;
+    PlayerInput& player = g_players[index];
+    int x = player.x, y = player.y;
+    uint32_t toggles = player.toggles;
+    bool shield = (toggles >> kShieldIndex) & 1;
+
+    // The analog axes (see GetAxis). The game turns the right stick into
+    // actions itself, using the player's right-stick setting.
+    PutAxis(bytes, kLeftX, x);
+    PutAxis(bytes, kLeftY, y);
+    PutAxis(bytes, kRightX, player.rx);
+    PutAxis(bytes, kRightY, player.ry);
+    PutAxis(bytes, kLeftTrigger, 0);
+    PutAxis(bytes, kRightTrigger, shield ? 127 : 0);  // Shield: right trigger fully in
+    PutAxis(bytes, kLeftXCopy, x);
+    PutAxis(bytes, kLeftYCopy, y);
+
+    for (int bit = kActionBitsBegin; bit < kActionBitsEnd; ++bit)
+        PutBits(bytes, bit, 1, 0);
+    for (int i = 0; i < kActionCount; ++i)
+        if ((toggles >> i) & 1)
+            PutBits(bytes, kActions[i].bit, 1, 1);
+    if ((toggles >> kFlickToggle) & 1)
+    {
+        if (x >= 120 || x <= -120)
+            PutBits(bytes, x > 0 ? kBitRightHard : kBitLeftHard, 1, 1);
+        if (y >= 120 || y <= -120)
+            PutBits(bytes, y > 0 ? kBitUpHard : kBitDownHard, 1, 1);
+    }
+}
+
+void SetLive(int index, const uint8_t* bytes, uint64_t bits)
+{
+    if (index < 0 || index >= kPlayers)
+        return;
+    PlayerInput& player = g_players[index];
+    size_t count = static_cast<size_t>((bits + 7) / 8);
+    if (count > sizeof(player.live))
+        count = sizeof(player.live);
+    AcquireSRWLockExclusive(&player.liveLock);
+    memset(player.live, 0, sizeof(player.live));
+    memcpy(player.live, bytes, count);
+    player.liveBits = bits;
+    ReleaseSRWLockExclusive(&player.liveLock);
+}
+
+void SetStatus(bool paused, bool gameFrameAdvance, int serverFrame)
+{
+    g_paused = paused;
+    g_gameAdvance = gameFrameAdvance;
+    g_frame = serverFrame;
+}
+
+}  // namespace overlay

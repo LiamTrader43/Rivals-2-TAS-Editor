@@ -1,0 +1,7 @@
+build/
+__pycache__/
+# Visual Studio's "Open Folder" (CMake) files
+.vs/
+out/
+CMakeSettings.json
+CMakeUserPresets.json
