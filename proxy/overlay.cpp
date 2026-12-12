@@ -836,8 +836,7 @@ void PaintInput(HWND window, int index)
         DescribeLive(player, live, sizeof(live));
         Text(dc, live, { S(12), S(334), S(288), S(370) }, kDim, DT_LEFT | DT_WORDBREAK);
 
-        Text(dc, "Right-click a pad: center  -  Num9 step  -  Num6 resume", { S(12), S(372), S(288), S(392) },
-             kDim);
+        Text(dc, "Right-click a pad to center it", { S(12), S(372), S(288), S(392) }, kDim);
     });
 }
 

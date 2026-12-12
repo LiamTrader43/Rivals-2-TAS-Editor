@@ -57,3 +57,10 @@ tas_program(tas_loader Rivals2TAS)
 add_executable(tas_offline loader/offline.cpp)
 target_compile_definitions(tas_offline PRIVATE UNICODE _UNICODE)
 tas_program(tas_offline Rivals2Offline)
+
+# Renders the README's screenshots with the overlay's own drawing code.
+# Not built by default: cmake --build build --config Release --target tas_screenshots
+add_executable(tas_screenshots EXCLUDE_FROM_ALL tools/screenshots.cpp proxy/timeline.cpp)
+target_include_directories(tas_screenshots PRIVATE proxy)
+target_link_libraries(tas_screenshots PRIVATE user32 gdi32 gdiplus ole32 comdlg32 shell32)
+tas_program(tas_screenshots Rivals2Screenshots)

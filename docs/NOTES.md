@@ -211,6 +211,17 @@ subsystem it already has: the subsystem's outer, or that world's
 the whole session, so the setting carries across matches. Confirmed in a
 local versus match.
 
+**DI lines (`+0x29a`): tried and taken out.** Setting the flag the same way
+had no visible effect in a versus test (the log confirmed the write). The
+character tick calls the DI drawing (`0x1466dd180`) only for a character
+that passes `0x1466b48a0`: state byte `+0x2e04` in 0x1b-0x1c or 0x1f-0x23
+(most likely the hitstun states minus the two landing ones), or 0x61-0x62
+by asking the character's script. It also needs `+0x2f2c == 0` and the
+movement component's (`+0x2a8`) virtual `+0x158` to return more than 0. The
+lines go to the world line batcher (`world+0xf0`, type 0) with lifetime -1,
+so they last one frame, and may not survive pausing. Not yet known which
+condition kept them from showing.
+
 ## Save states on disk
 
 `FRivalsRegistry::SaveState(registry, world, slot, view)` (`0x14664dcc0`)

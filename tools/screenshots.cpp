@@ -1,0 +1,318 @@
+// Renders the overlay's panels to PNGs with the tool's own drawing code
+// (overlay.cpp + timeline.cpp), plus a banner, for the README.
+// Build: cmake --build build --config Release --target tas_screenshots
+// Run:   build\bin\Rivals2Screenshots.exe docs
+
+#include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
+
+// Paint into our bitmap instead of a window.
+namespace harness
+{
+HDC g_target = nullptr;
+int g_width = 0, g_height = 0;
+HDC BeginPaint(HWND, PAINTSTRUCT*) { return g_target; }
+BOOL EndPaint(HWND, const PAINTSTRUCT*) { return TRUE; }
+BOOL GetClientRect(HWND, RECT* r)
+{
+    *r = { 0, 0, g_width, g_height };
+    return TRUE;
+}
+}  // namespace harness
+#define BeginPaint harness::BeginPaint
+#define EndPaint harness::EndPaint
+#define GetClientRect harness::GetClientRect
+
+#include "overlay.cpp"
+
+#undef BeginPaint
+#undef EndPaint
+#undef GetClientRect
+
+#include <string>
+#include <vector>
+
+// --- Stubs for what overlay.cpp links against ------------------------------
+namespace
+{
+std::vector<project::TreeNode> g_tree;
+int g_hitboxes = 1;
+}  // namespace
+namespace project
+{
+bool New(const std::wstring&) { return false; }
+bool Open(const std::wstring&) { return false; }
+bool SaveAs(const std::wstring&) { return false; }
+bool SaveNow() { return false; }
+int ImportStates(const std::vector<std::wstring>&) { return 0; }
+std::wstring Folder() { return L""; }
+void Describe(char* out, size_t size) { snprintf(out, size, "Combo.r2m: 22 states, 4231 frames"); }
+void Message(char* out, size_t size) { snprintf(out, size, "Opened Combo.r2m (22 states, 4231 frames)"); }
+int Selected() { return 21; }
+void Select(int) {}
+bool ReadOnly() { return false; }
+std::vector<TreeNode> StateTree() { return g_tree; }
+}  // namespace project
+namespace states
+{
+void RequestSave() {}
+void RequestLoad(int) {}
+int Selected() { return 21; }
+void SelectRelative(int) {}
+bool Label(int, char* out, size_t size)
+{
+    snprintf(out, size, "22/22  12/12 15:42:07  frame 4231");
+    return true;
+}
+void LastMessage(char* out, size_t size) { snprintf(out, size, "Saved a new state at frame 4231"); }
+}  // namespace states
+namespace playback
+{
+void ToggleMode() {}
+void PlayBranch(int) {}
+bool Active() { return false; }
+void Describe(char* out, size_t size) { snprintf(out, size, "Read+write: recording the movie"); }
+}  // namespace playback
+void display::SetHitboxes(bool shown) { g_hitboxes = shown ? 1 : 0; }
+int display::Hitboxes() { return g_hitboxes; }
+
+// --- Output ----------------------------------------------------------------
+namespace
+{
+CLSID PngEncoder()
+{
+    UINT count = 0, size = 0;
+    Gdiplus::GetImageEncodersSize(&count, &size);
+    std::vector<uint8_t> buffer(size);
+    auto* encoders = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buffer.data());
+    Gdiplus::GetImageEncoders(count, size, encoders);
+    for (UINT i = 0; i < count; ++i)
+        if (wcscmp(encoders[i].MimeType, L"image/png") == 0)
+            return encoders[i].Clsid;
+    return CLSID{};
+}
+
+bool SavePng(HBITMAP bitmap, const std::wstring& path)
+{
+    Gdiplus::Bitmap image(bitmap, nullptr);
+    CLSID png = PngEncoder();
+    bool ok = image.Save(path.c_str(), &png, nullptr) == Gdiplus::Ok;
+    wprintf(L"%s %ls\n", ok ? L"wrote" : L"FAILED", path.c_str());
+    return ok;
+}
+
+struct Shot
+{
+    HBITMAP bitmap;
+    int width, height;
+};
+
+// One panel at the given logical size, drawn by its real paint function.
+template <typename Paint>
+Shot Render(overlay::PanelId id, int w, int h, Paint paint)
+{
+    using namespace overlay;
+    Panel& panel = g_panels[id];
+    panel.w = w;
+    panel.h = h;
+    panel.window = reinterpret_cast<HWND>(static_cast<uintptr_t>(id + 1));
+    int width = Round(panel.w * g_scale), height = Round(panel.h * g_scale);
+
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    harness::g_target = dc;
+    harness::g_width = width;
+    harness::g_height = height;
+    paint(panel.window);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return { bitmap, width, height };
+}
+
+void Blit(HDC dst, int x, int y, const Shot& shot)
+{
+    HDC src = CreateCompatibleDC(dst);
+    HGDIOBJ old = SelectObject(src, shot.bitmap);
+    BitBlt(dst, x, y, shot.width, shot.height, src, 0, 0, SRCCOPY);
+    SelectObject(src, old);
+    DeleteDC(src);
+}
+
+// A drop shadow under a panel, drawn with GDI+ on the canvas.
+void Shadow(Gdiplus::Graphics& g, int x, int y, int w, int h)
+{
+    for (int i = 12; i >= 1; --i)
+    {
+        Gdiplus::SolidBrush brush(Gdiplus::Color(static_cast<BYTE>(10), 0, 0, 0));
+        g.FillRectangle(&brush, x - i + 6, y - i + 10, w + 2 * i, h + 2 * i);
+    }
+}
+
+void SaveComposite(const std::wstring& path, const std::vector<std::pair<POINT, Shot>>& placed, int width,
+                   int height)
+{
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP canvas = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ old = SelectObject(dc, canvas);
+    {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::LinearGradientBrush back(Gdiplus::Point(0, 0), Gdiplus::Point(width, height),
+                                          Gdiplus::Color(255, 30, 26, 44), Gdiplus::Color(255, 12, 12, 18));
+        g.FillRectangle(&back, 0, 0, width, height);
+        for (const auto& [at, shot] : placed)
+            Shadow(g, at.x, at.y, shot.width, shot.height);
+    }
+    for (const auto& [at, shot] : placed)
+        Blit(dc, at.x, at.y, shot);
+    SelectObject(dc, old);
+    SavePng(canvas, path);
+    DeleteObject(canvas);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+}
+
+void SaveBanner(const std::wstring& path)
+{
+    const int width = 1280, height = 320;
+    Gdiplus::Bitmap image(width, height, PixelFormat32bppARGB);
+    Gdiplus::Graphics g(&image);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+    Gdiplus::LinearGradientBrush back(Gdiplus::Point(0, 0), Gdiplus::Point(width, height),
+                                      Gdiplus::Color(255, 34, 28, 52), Gdiplus::Color(255, 12, 12, 18));
+    g.FillRectangle(&back, 0, 0, width, height);
+
+    // A frame strip along the bottom: one cell per frame, the current one lit.
+    const int cells = 30, cellW = 26, gap = 8;
+    int stripX = (width - (cells * cellW + (cells - 1) * gap)) / 2, stripY = 252;
+    for (int i = 0; i < cells; ++i)
+    {
+        bool current = i == 19;
+        bool past = i < 19;
+        Gdiplus::Color color = current ? Gdiplus::Color(255, 255, 140, 40)
+                               : past  ? Gdiplus::Color(140, 255, 140, 40)
+                                       : Gdiplus::Color(60, 150, 150, 162);
+        Gdiplus::SolidBrush brush(color);
+        int h = current ? 34 : 22;
+        g.FillRectangle(&brush, stripX + i * (cellW + gap), stripY + (34 - h) / 2, cellW, h);
+    }
+
+    Gdiplus::FontFamily family(L"Segoe UI");
+    Gdiplus::Font title(&family, 76, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font tagline(&family, 28, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat center;
+    center.SetAlignment(Gdiplus::StringAlignmentCenter);
+    Gdiplus::SolidBrush white(Gdiplus::Color(255, 240, 240, 246));
+    Gdiplus::SolidBrush orange(Gdiplus::Color(255, 255, 140, 40));
+    Gdiplus::SolidBrush dim(Gdiplus::Color(255, 170, 170, 184));
+
+    // "Rivals 2 " in white, "TAS Editor" in orange, centered together.
+    const wchar_t* first = L"Rivals 2 ";
+    const wchar_t* second = L"TAS Editor";
+    Gdiplus::RectF a, b;
+    Gdiplus::StringFormat typographic(Gdiplus::StringFormat::GenericTypographic());
+    typographic.SetFormatFlags(typographic.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+    g.MeasureString(first, -1, &title, Gdiplus::PointF(0, 0), &typographic, &a);
+    g.MeasureString(second, -1, &title, Gdiplus::PointF(0, 0), &typographic, &b);
+    float x = (width - a.Width - b.Width) / 2;
+    g.DrawString(first, -1, &title, Gdiplus::PointF(x, 62), &typographic, &white);
+    g.DrawString(second, -1, &title, Gdiplus::PointF(x + a.Width, 62), &typographic, &orange);
+
+    g.DrawString(L"Frame-perfect tool-assisted play for Rivals of Aether II", -1, &tagline,
+                 Gdiplus::RectF(0, 168, static_cast<float>(width), 40), &center, &dim);
+
+    CLSID png = PngEncoder();
+    bool ok = image.Save(path.c_str(), &png, nullptr) == Gdiplus::Ok;
+    wprintf(L"%s %ls\n", ok ? L"wrote" : L"FAILED", path.c_str());
+}
+}  // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc < 2)
+        return 2;
+    std::wstring out = argv[1];
+    using namespace overlay;
+
+    Gdiplus::GdiplusStartupInput startup;
+    ULONG_PTR token = 0;
+    Gdiplus::GdiplusStartup(&token, &startup, nullptr);
+
+    // A branching TAS: 22 states.
+    struct Edge { int state, parent; bool onMovie; };
+    const Edge edges[] = {
+        { 1, 0, true },   { 2, 1, true },   { 3, 2, false },  { 4, 3, false },  { 5, 2, false },
+        { 6, 2, true },   { 7, 6, true },   { 8, 7, true },   { 9, 8, false },  { 10, 9, false },
+        { 11, 8, true },  { 12, 11, true }, { 13, 12, true }, { 14, 13, false }, { 15, 14, false },
+        { 16, 13, false }, { 17, 13, true }, { 18, 17, true }, { 19, 18, true }, { 20, 19, false },
+        { 21, 20, false }, { 22, 19, true },
+    };
+    int frames[23] = {};
+    for (const Edge& e : edges)
+    {
+        frames[e.state] = (e.parent ? frames[e.parent] : 0) + 60 + e.state * 7;
+        g_tree.push_back({ e.state - 1, e.parent - 1, frames[e.state], e.onMovie });
+    }
+
+    // Paused mid-match, player 1 holding an up-forward aerial with Attack.
+    g_paused = true;
+    g_gameAdvance = true;
+    g_frame = 4231;
+    PlayerInput& p1 = g_players[0];
+    p1.x = 90;
+    p1.y = 64;
+    p1.toggles = 1u << 1;  // Attack
+    PutAxis(p1.live, kLeftX, 2);
+    PutAxis(p1.live, kLeftY, -1);
+    p1.liveBits = kActionBitsEnd;
+    PlayerInput& p2 = g_players[1];
+    p2.x = -127;
+    p2.y = 0;
+    p2.toggles = (1u << 4) | (1u << kFlickToggle);  // Shield + Flick: a roll
+    p2.liveBits = kActionBitsEnd;
+
+    timeline::Startup();
+    g_scale = 1.5f;
+
+    auto input = [](int index) {
+        return [index](HWND window) {
+            g_unit = Unit(g_panels[index]);
+            PaintInput(window, index);
+        };
+    };
+    Shot player1 = Render(kPlayer1Panel, 300, 398, input(0));
+    Shot player2 = Render(kPlayer2Panel, 300, 398, input(1));
+    Shot statesPanel = Render(kStatesPanel, 300, 316, [](HWND window) { PaintStates(window); });
+    Shot branches = Render(kBranchesPanel, 360, 430, [](HWND window) { PaintTimeline(window); });
+
+    SavePng(player1.bitmap, out + L"\\player.png");
+    SavePng(statesPanel.bitmap, out + L"\\states.png");
+    SavePng(branches.bitmap, out + L"\\timeline.png");
+
+    // Every panel together, as Num5 shows them.
+    const int pad = 36, gap = 24;
+    std::vector<std::pair<POINT, Shot>> placed;
+    int x = pad;
+    placed.push_back({ { x, pad }, player1 });
+    x += player1.width + gap;
+    placed.push_back({ { x, pad }, player2 });
+    x += player2.width + gap;
+    placed.push_back({ { x, pad }, statesPanel });
+    x += statesPanel.width + gap;
+    placed.push_back({ { x, pad }, branches });
+    x += branches.width + pad;
+    int height = pad * 2 + branches.height;
+    SaveComposite(out + L"\\overlay.png", placed, x, height);
+
+    SaveBanner(out + L"\\banner.png");
+
+    Gdiplus::GdiplusShutdown(token);
+    return 0;
+}

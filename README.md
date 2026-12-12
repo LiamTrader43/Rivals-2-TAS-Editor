@@ -1,134 +1,193 @@
-# Rivals 2 TAS Editor
+<p align="center">
+  <img src="docs/banner.png" alt="Rivals 2 TAS Editor" width="100%">
+</p>
 
-A tool-assisted speedrun/superplay (TAS) editor for **Rivals of Aether II**.
-Pause the game, step it one frame at a time, set each player's exact inputs,
-save and load states, and build a movie of frame-perfect inputs that you can
-branch, rewind and play back.
+<p align="center">
+  <b>Pause. Step one frame. Set every input. Save, branch, rewind, replay.</b><br>
+  A tool-assisted speedrun/superplay (TAS) editor for <b>Rivals of Aether II</b>.
+</p>
 
-![The Branches panel](docs/timeline.png)
+<p align="center">
+  <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white">
+  <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
+  <img alt="CMake" src="https://img.shields.io/badge/build-CMake%20%2B%20MSVC-064F8C?style=for-the-badge&logo=cmake&logoColor=white">
+  <img alt="Offline only" src="https://img.shields.io/badge/online%20play-blocked-FF8C28?style=for-the-badge">
+</p>
 
-> **Offline only.** While the tool is attached, online matches can't
-> connect. It's built for local matches and training mode, so it can't be
-> used to cheat online.
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#your-first-tas">Your first TAS</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#the-overlay">The overlay</a> ·
+  <a href="#projects">Projects</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
-## Features
+<p align="center">
+  <img src="docs/overlay.png" alt="The overlay: Player 1, Player 2, Save states &amp; file, and Branches panels" width="100%">
+</p>
 
-- **Frame advance** using the game's own smooth single-frame advance.
-- **Input panels for players 1 and 2**: both sticks, every button, and
-  directional flicks. The right stick uses your own right-stick setting
-  (aerials in a direction while drifting, and so on).
-- **Instant save states** (work while paused), kept in a project file so
-  they last between sessions.
-- **Movies** that work like Dolphin's and BizHawk's: record in read+write,
-  watch in read-only, take over at any frame.
-- **Branches view**: every save state as a tree, with zoom and pan. Click to
-  select, double-click to load, right-click to play a branch.
-- **Projects (`.r2m`)**: one file per TAS (movie, states, mode), saved
-  automatically.
-- **Hitboxes in any local match**: training mode's "Show hitboxes", in
-  versus too.
-- **Overlay panels** you can move, collapse and resize, like ImGui windows.
-- **Command-line controller** (`tools\tas.cmd`) for scripting steps, loads
-  and playback.
+> [!IMPORTANT]
+> **Offline only, by design.** While the tool is attached, online matches
+> can't connect. It's built for local matches and training mode, so it can't
+> be used to cheat online.
 
-## Requirements
+<a id="features"></a>
 
-- Windows 10 or 11, 64-bit.
-- Rivals of Aether II (Steam), in **windowed or borderless** mode (the
-  overlay can't draw over exclusive fullscreen).
-- A number pad with **Num Lock on** for the hotkeys.
-- To build it: Visual Studio with the **Desktop development with C++**
+## ✨ Features
+
+|   |   |
+| --- | --- |
+| ⏯️ **Frame advance** | Uses the game's own smooth single-frame advance. One key press, one frame. |
+| 🎮 **Input panels for both players** | Both sticks, every button, and hard-direction flicks. The right stick follows your own right-stick setting (aerials while drifting, and so on). |
+| 💾 **Instant save states** | Save and load immediately, even while paused. Kept in your project, so they last between sessions. |
+| 🎞️ **Movies, the Dolphin/BizHawk way** | Record in read+write, watch in read-only, take over at any frame. |
+| 🌳 **Branches view** | Every save state as a zoomable tree. Try another route without ever losing the old one. |
+| 📦 **Projects (`.r2m`)** | One file per TAS (movie, states and mode) that saves itself. |
+| 🟧 **Hitboxes in any local match** | Training mode's "Show hitboxes", in versus too. |
+| 🪟 **ImGui-style panels** | Move, collapse and resize them; your layout is remembered. |
+| 🖥️ **Command-line controller** | Script steps, loads and playback from `tools\tas.cmd`. |
+
+## 📋 Requirements
+
+- **Windows 10 or 11**, 64-bit.
+- **Rivals of Aether II** (Steam), in **windowed or borderless** mode.
+- A **number pad** with **Num Lock on** for the hotkeys.
+- **To build it:** Visual Studio with the *Desktop development with C++*
   workload (it includes CMake).
-- For the [command-line controller](#command-line-controller) only:
+- **For the [command-line controller](#command-line-controller) only:**
   Python 3 with the Windows launcher (`py`).
 
-## Getting started
+> [!NOTE]
+> The overlay can't draw over exclusive fullscreen. Switch the game to
+> windowed or borderless first.
 
-1. **Build** with CMake. Open a **Developer PowerShell for VS** (from the
-   Start menu), go to this folder, and run:
+<a id="getting-started"></a>
 
-   ```powershell
-   cmake -B build
-   cmake --build build --config Release
-   ```
+## 🚀 Getting started
 
-   It produces `Rivals2TAS.exe`, `Rivals2TAS.dll` and `Rivals2Offline.exe`
-   in `build\bin\`. You can also open the folder in Visual Studio (File >
-   Open > Folder), which picks up `CMakeLists.txt` on its own.
+**1. Build it.** Open a **Developer PowerShell for VS** (from the Start
+menu), go to this folder, and run:
 
-   If `cmake --version` doesn't end in `-msvc`, another CMake comes first
-   on your PATH (devkitPro's MSYS one, for example) and can't build this.
-   Run Visual Studio's instead:
-   `& "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"`
-   with the same arguments (adjust the path for your Visual Studio
-   version and edition).
+```powershell
+cmake -B build
+cmake --build build --config Release
+```
 
-2. **Run `build\bin\Rivals2TAS.exe`.** Any time works: before starting the
-   game, at a menu, or mid-match. It loads the tool into the running game
-   (or waits for it to start) and blocks online play. Nothing on disk is
-   changed, and it lasts until the game closes. `Rivals2TAS.exe --watch`
-   keeps running and loads the tool into every launch.
+You get `Rivals2TAS.exe`, `Rivals2TAS.dll` and `Rivals2Offline.exe` in
+`build\bin\`. Prefer an IDE? Open the folder in Visual Studio
+(**File > Open > Folder**) and it picks up `CMakeLists.txt` on its own.
 
-3. **Start a local match**: training mode or a local versus match.
+> [!TIP]
+> If `cmake --version` doesn't end in `-msvc`, a different CMake comes first
+> on your PATH (devkitPro's MSYS one, for example) and can't build this. Run
+> Visual Studio's own copy with the same arguments:
+>
+> ```powershell
+> & "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -B build
+> ```
+>
+> Adjust the path for your Visual Studio version and edition.
 
-4. Press **Num5** to show the overlay and **Num9** to pause.
+**2. Run `build\bin\Rivals2TAS.exe`.** Any time works: before the game
+starts, at a menu, or mid-match. It loads the tool into the running game (or
+waits for it to start) and blocks online play. Nothing on disk is changed,
+and it lasts until the game closes. `Rivals2TAS.exe --watch` keeps running
+and loads the tool into every launch.
 
+**3. Start a local match**, in training mode or local versus.
+
+**4. Press Num5** to show the overlay and **Num9** to pause. You're ready! 🎉
+
+> [!WARNING]
 > **Antivirus:** because it loads a DLL into another process,
 > `Rivals2TAS.exe` can be flagged as a heuristic (Malwarebytes calls it
 > `Malware.Heuristic.2518`). Add an exclusion for it. The DLL itself isn't
 > flagged.
 
-## Your first TAS
+<a id="your-first-tas"></a>
+
+## 🏁 Your first TAS
 
 1. Start a match, press **Num9** to pause, and **Num5** to show the panels.
 2. Press **Num7** to save a state at the start. Saving and loading happen
-   right away, even while paused.
+   instantly, even while paused.
 3. In the **Player 1** panel, drag the stick pad and click the buttons you
    want held on the next frame, then press **Num9** to advance one frame.
    Repeat. Player 2 works the same way in their panel.
-4. Made a mistake? Press **Num8** to load the selected state and play it
+4. **Made a mistake?** Press **Num8** to load the selected state and play it
    again. In read+write mode (the default), what you play from there
    replaces the movie after that point.
-5. Save more states as you go (**Num7**). Each one remembers the inputs
-   that led to it, so going back to an earlier state and trying something
-   else never loses the later one: it shows up as a new branch in the
-   **Branches** panel.
-6. To watch the result, switch to **read-only** (**Num4**) and load the
-   first state (double-click it in the Branches panel). The movie plays
-   back from there, and **Num9** still steps it frame by frame.
+5. **Save more states as you go** (**Num7**). Each one remembers the inputs
+   that led to it, so going back and trying something else never loses the
+   later one: it shows up as a new branch in the **Branches** panel.
+6. **Watch the result:** switch to **read-only** (**Num4**) and load the
+   first state (double-click it in the Branches panel). The movie plays back
+   from there, and **Num9** still steps it frame by frame.
 
-## Controls
+> [!TIP]
+> Save a state before every tricky input. Loading one is instant, so
+> retrying costs nothing.
+
+<a id="controls"></a>
+
+## ⌨️ Controls
 
 With Num Lock on and the game window focused:
 
 | Key | Action |
-| --- | --- |
-| **Num9** | Pause; once paused, advance one frame per press |
-| **Num6** | Resume |
-| **Num7** | Save a new state |
-| **Num8** | Load the selected state |
-| **Num4** | Switch between read-only and read+write |
-| **Num5** | Show/hide the overlay (all panels) |
+| :---: | --- |
+| <kbd>Num9</kbd> | Pause; once paused, advance one frame per press |
+| <kbd>Num6</kbd> | Resume |
+| <kbd>Num7</kbd> | Save a new state |
+| <kbd>Num8</kbd> | Load the selected state |
+| <kbd>Num4</kbd> | Switch between read-only and read+write |
+| <kbd>Num5</kbd> | Show/hide the overlay (all panels) |
 
-## The overlay
+<a id="the-overlay"></a>
 
-Num5 shows four panels over the game. They're only visible while the game
-is in front, and clicking them never takes focus from the game, so the
+## 🪟 The overlay
+
+**Num5** shows four panels over the game. They're only visible while the
+game is in front, and clicking them never takes focus from the game, so the
 hotkeys keep working.
 
-| Panel | What it does |
-| --- | --- |
-| **Player 1**, **Player 2** | That player's inputs for the next frames: left and right stick pads, buttons (Jump, Attack, Special, Strong, Shield, Parry, Grab, Taunt 1, Taunt 2) and Flick (hard stick directions). Shows the real controller's input too. |
-| **Save states & file** | **Hitboxes** on/off, **Reset layout**, the project (New, Open, Save, Save as), the save states (`<` `>` to pick, New, Load), the read-only/read+write switch, and status messages. |
-| **Branches** | The save states as a tree. See [Branches](#branches). |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/player.png" alt="The Player 1 panel">
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/states.png" alt="The Save states &amp; file panel">
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Player 1 / Player 2</b><br>
+      That player's inputs for the next frames: left and right stick pads,
+      the buttons (Jump, Attack, Special, Strong, Shield, Parry, Grab,
+      Taunt 1, Taunt 2) and Flick (hard stick directions). The real
+      controller's input is shown underneath.
+    </td>
+    <td valign="top">
+      <b>Save states &amp; file</b><br>
+      <b>Hitboxes</b> on/off, <b>Reset layout</b>, the project (New, Open,
+      Save, Save as), the save states (<code>&lt;</code> <code>&gt;</code> to
+      pick, New, Load), the read-only/read+write switch, and status
+      messages.
+    </td>
+  </tr>
+</table>
 
-**While the overlay is shown, both players' inputs come from their panels,
-not their controllers.** Hide it with Num5 to play with the controllers
-again.
+> [!IMPORTANT]
+> **While the overlay is shown, both players' inputs come from their
+> panels, not their controllers.** Hide it with **Num5** to play with the
+> controllers again.
 
-- **Sticks**: drag a pad to set it (it snaps to the center and the edges);
+- **Sticks:** drag a pad to set it (it snaps to the center and the edges);
   right-click a pad to center it. **Clear all** resets the panel.
-- **Right stick**: the game applies your right-stick setting, so the pad
+- **Right stick:** the game applies your right-stick setting, so the pad
   does whatever your right stick does in game.
 - **Player 2** has to be a human player in the match (a joined controller;
   a virtual controller is fine), not a CPU.
@@ -136,39 +195,43 @@ again.
   versus included. It shows "(no match)" until a match has started, and
   stays on between matches until you turn it off.
 
-**Moving panels around**, like ImGui windows:
+**Move panels around like ImGui windows:**
 
 - **Drag the title bar** to move a panel.
-- **Click the arrow** (or double-click the title) to collapse it to just
-  its title bar.
+- **Click the arrow** (or double-click the title) to collapse it to just its
+  title bar.
 - **Drag the bottom-right corner** to resize it. The player and save-state
   panels zoom with their size; the Branches panel gets more room for the
   tree.
 - Clicking a panel brings it to the front.
 
-Where the panels are is remembered between sessions, relative to the game
+Panel positions are remembered between sessions, relative to the game
 window. **Reset layout** puts them back to the default.
 
-## Projects (`.r2m`)
+<a id="projects"></a>
+
+## 📦 Projects (`.r2m`)
 
 A project file holds one TAS: its movie, its save states and the mode. Only
 the open project's states are listed, so each TAS keeps its own.
 
 - Use **New**, **Open**, **Save** and **Save as** in the Save states & file
   panel.
-- Projects save themselves: save states right away, the movie every 5
+- **Projects save themselves:** save states right away, the movie every 5
   seconds, and before switching projects.
 - The last project reopens next time. The first one is
   `Documents\Rivals 2 TAS\Untitled.r2m`.
 - Opening a project also writes `<name>.r2m.bak`, a copy as it was when
   opened.
-- Save states only load in the same game version and match setup they
-  were made in.
 - Older loose save states (`.r2state` files in
   `%LOCALAPPDATA%\Rivals2TAS\states\`) can be added to a project: click
   **Open** and choose "Save states" as the file type.
 
-### Movie and modes
+> [!NOTE]
+> Save states only load in the same game version and match setup they were
+> made in.
+
+### 🎞️ Movie and modes
 
 - **The movie** is every player's input on every frame.
 - **Every save state keeps a copy of the inputs that led to it.**
@@ -184,24 +247,28 @@ the open project's states are listed, so each TAS keeps its own.
 - **Switching to read+write during playback** takes over at the current
   frame: the movie is re-recorded from there.
 - Frame advance works in both modes.
-- **Starting a new match leaves the movie alone** until you load one of the
-  project's states, so it can't be overwritten by accident. An empty
-  project records from the start.
 
-### Branches
+> [!TIP]
+> **Starting a new match leaves the movie alone** until you load one of the
+> project's states, so it can't be overwritten by accident. An empty project
+> records from the start.
+
+### 🌳 Branches
+
+<img src="docs/timeline.png" alt="The Branches panel" align="right" width="360">
 
 The Branches panel shows the project's save states as a tree. Each state
 hangs under the state it was played from, with the number of frames between
 them on the line. The tree is worked out from the inputs each state keeps,
 so nothing extra is saved.
 
-- **Orange outline**: on the movie (what read-only plays).
-- **Filled orange**: the selected state.
+- **Orange outline:** on the movie (what read-only plays).
+- **Filled orange:** the selected state.
 - **Click** a state to select it; **double-click** to load it.
-- **Right-click** a state to **play the branch to it**: the tool switches
-  to read-only, loads an earlier state on that branch (the selected one if
-  it's on the way, else the branch's first state) and plays that branch's
-  inputs up to the state you clicked. The movie isn't touched. Switching to
+- **Right-click** a state to **play the branch to it.** The tool switches to
+  read-only, loads an earlier state on that branch (the selected one if it's
+  on the way, else the branch's first state) and plays that branch's inputs
+  up to the state you clicked. The movie isn't touched. Switching to
   read+write partway through takes over there, and the movie becomes that
   branch.
 - **Zoom** with the mouse wheel (around the cursor) or the **−** / **+**
@@ -209,7 +276,11 @@ so nothing extra is saved.
   space) shows the whole tree again.
 - Separate matches (and imported states) start their own trees.
 
-## Command-line controller
+<br clear="right">
+
+<a id="command-line-controller"></a>
+
+## 🖥️ Command-line controller
 
 `tools\tas.cmd` talks to the tool over a local pipe. With no arguments it's
 interactive (Enter steps one frame, `q` quits); with a command it runs that
@@ -218,6 +289,9 @@ and exits:
 ```powershell
 tools\tas.cmd step 10
 ```
+
+<details>
+<summary><b>All commands</b></summary>
 
 | Command | Does |
 | --- | --- |
@@ -235,17 +309,20 @@ tools\tas.cmd step 10
 | `hitboxes [on\|off]` | Show or hide hitboxes (toggles with no argument) |
 | `trace on\|off` | Detailed logging |
 
-It needs the Windows Python launcher (`py`); MSYS/Cygwin Pythons can't open
-the pipe.
+</details>
 
-## Blocking online play without the tool
+> [!NOTE]
+> It needs the Windows Python launcher (`py`); MSYS/Cygwin Pythons can't
+> open the pipe.
 
-`build\bin\Rivals2Offline.exe` blocks online play without loading the tool or
-changing any files. It patches the game's online connect call in memory and
-lasts until the game closes; `--watch` keeps it running for every launch.
-`Rivals2TAS.exe` already does this, so you only need it on its own.
+## 🔒 Blocking online play without the tool
 
-## Files
+`build\bin\Rivals2Offline.exe` blocks online play without loading the tool
+or changing any files. It patches the game's online connect call in memory
+and lasts until the game closes; `--watch` keeps it running for every
+launch. `Rivals2TAS.exe` already does this, so you only need it on its own.
+
+## 📁 Files
 
 | What | Where |
 | --- | --- |
@@ -254,37 +331,73 @@ lasts until the game closes; `--watch` keeps it running for every launch.
 | Panel layout | `%LOCALAPPDATA%\Rivals2TAS\overlay.ini` |
 | Older loose save states | `%LOCALAPPDATA%\Rivals2TAS\states\` |
 
-## Troubleshooting
+<a id="troubleshooting"></a>
 
-- **Hotkeys do nothing**: Num Lock has to be on and the game window
-  focused. Check that `Rivals2TAS.exe` said "Ready" (or look in the log).
-- **The overlay doesn't show**: press Num5 with the game in front, and use
-  windowed or borderless mode.
-- **A panel is off-screen or tiny**: click **Reset layout** in the
-  Save states & file panel (or delete `overlay.ini`).
-- **Hitboxes stays "(no match)"** during a match: the tool couldn't find
-  the game's settings object; the log says "found the game instance" when
-  it does.
-- **The status line says "Paused (proxy stepping)"**: the game's own frame
-  advance wasn't found, so the tool is stepping the netcode itself. It
-  still works, but the picture can stutter.
-- **"Can't load it"** in read-only: that state is on a different timeline
-  than the movie. Switch to read+write (Num4) to load it.
-- **Player 2 doesn't respond to their panel**: player 2 must be a human
-  player (a joined controller), not a CPU.
-- **Online matches won't connect**: that's the online block. Restart the
-  game without the tool to play online.
+## 🩺 Troubleshooting
 
-## Status
+<details>
+<summary><b>Hotkeys do nothing</b></summary>
 
-| Phase | Goal | State |
-| --- | --- | --- |
-| 1 | Hooks into the netcode + online block | Done |
-| 2 | Pause, frame advance, input recording and playback | Done |
-| 3 | Save states | Done |
-| 4 | TAS editor | Projects, branches, re-record and input panels done; an input piano roll isn't started |
+Num Lock has to be on and the game window focused. Check that
+`Rivals2TAS.exe` said "Ready" (or look in the log).
+</details>
 
-## How it works
+<details>
+<summary><b>The overlay doesn't show</b></summary>
+
+Press Num5 with the game in front, and use windowed or borderless mode.
+</details>
+
+<details>
+<summary><b>A panel is off-screen or tiny</b></summary>
+
+Click **Reset layout** in the Save states & file panel (or delete
+`overlay.ini`).
+</details>
+
+<details>
+<summary><b>Hitboxes stays "(no match)" during a match</b></summary>
+
+The tool couldn't find the game's settings object. The log says "found the
+game instance" when it does.
+</details>
+
+<details>
+<summary><b>The status line says "Paused (proxy stepping)"</b></summary>
+
+The game's own frame advance wasn't found, so the tool is stepping the
+netcode itself. It still works, but the picture can stutter.
+</details>
+
+<details>
+<summary><b>"Can't load it" in read-only</b></summary>
+
+That state is on a different timeline than the movie. Switch to read+write
+(Num4) to load it.
+</details>
+
+<details>
+<summary><b>Player 2 doesn't respond to their panel</b></summary>
+
+Player 2 must be a human player (a joined controller), not a CPU.
+</details>
+
+<details>
+<summary><b>Online matches won't connect</b></summary>
+
+That's the online block. Restart the game without the tool to play online.
+</details>
+
+## 🗺️ Roadmap
+
+- [x] Hooks into the netcode, plus the online block
+- [x] Pause, frame advance, input recording and playback
+- [x] Save states
+- [x] Projects, branches, re-recording and input panels
+- [x] Hitboxes in any local match
+- [ ] Input piano roll
+
+## 🔧 How it works
 
 Rivals 2 runs even local matches through its rollback netcode library,
 SnapNet (`SnapNetCore.dll`). The tool hooks the game's calls into it to
@@ -296,5 +409,18 @@ the game's own save/load-state messages, and refuse online connections.
 | --- | --- |
 | `proxy\` | The tool itself (hooks, overlay, save states, projects, playback, branches view) |
 | `loader\` | `Rivals2TAS.exe` (loads the tool) and `Rivals2Offline.exe` (online block only) |
-| `tools\` | `tas.cmd` / `tas.py` (the controller) and reverse-engineering scripts |
-| `docs\` | Research notes and images |
+| `tools\` | `tas.cmd` / `tas.py` (the controller), the screenshot renderer, and reverse-engineering scripts |
+| `docs\` | Research notes and the README's images |
+
+<details>
+<summary><b>Regenerating the screenshots</b></summary>
+
+The images in `docs\` are drawn by the overlay's own painting code, so they
+always match the real panels. After changing a panel:
+
+```powershell
+cmake --build build --config Release --target tas_screenshots
+build\bin\Rivals2Screenshots.exe docs
+```
+
+</details>
