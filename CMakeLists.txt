@@ -34,7 +34,7 @@ function(tas_program target output_name)
         PDB_NAME "${target}")  # the DLL and the loader share a name
 endfunction()
 
-# The tool: hooks, overlay, save states, projects, playback, branches view.
+# The tool: hooks, overlay, save states, projects, playback, piano roll.
 add_library(tas_dll SHARED
     proxy/proxy.cpp
     proxy/inject_main.cpp

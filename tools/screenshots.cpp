@@ -3,6 +3,7 @@
 // Build: cmake --build build --config Release --target tas_screenshots
 // Run:   build\bin\Rivals2Screenshots.exe docs
 
+#define NOMINMAX
 #include <windows.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -36,8 +37,16 @@ BOOL GetClientRect(HWND, RECT* r)
 // --- Stubs for what overlay.cpp and pianoroll.cpp link against -------------
 namespace
 {
-std::vector<project::TreeNode> g_tree;
 int g_hitboxes = 1;
+project::Workflow g_workflow = project::Workflow::PianoRoll;
+std::vector<project::TreeNode> g_tree;  // classic
+// Sample branches: name, frame, length.
+const project::BranchInfo kBranches[] = {
+    { L"20261213-141502_f0", 0, 1204 },          { L"20261213-143940_f640", 640, 2210 },
+    { L"20261213-150318_f1180", 1180, 2675 },    { L"20261213-152701_f1520", 1520, 3302 },
+    { L"20261213-154207_f2890", 2890, 4231 },
+};
+constexpr int kBranchCount = sizeof(kBranches) / sizeof(kBranches[0]);
 constexpr int kMovieFrames = 4231;
 constexpr int kCurrentFrame = 145;
 
@@ -78,14 +87,52 @@ bool New(const std::wstring&) { return false; }
 bool Open(const std::wstring&) { return false; }
 bool SaveAs(const std::wstring&) { return false; }
 bool SaveNow() { return false; }
-int ImportStates(const std::vector<std::wstring>&) { return 0; }
 std::wstring Folder() { return L""; }
-void Describe(char* out, size_t size) { snprintf(out, size, "Combo.r2m: 22 states, 4231 frames"); }
-void Message(char* out, size_t size) { snprintf(out, size, "Opened Combo.r2m (22 states, 4231 frames)"); }
-int Selected() { return 21; }
-void Select(int) {}
-bool ReadOnly() { return false; }
+Workflow GetWorkflow() { return g_workflow; }
+void SetWorkflow(Workflow workflow) { g_workflow = workflow; }
+void Describe(char* out, size_t size)
+{
+    snprintf(out, size, g_workflow == Workflow::Classic ? "Combo.r2m: 22 states, 4231 frames"
+                                                        : "Combo.r2m: 5 branches, 4231 frames");
+}
+void Message(char* out, size_t size)
+{
+    snprintf(out, size, g_workflow == Workflow::Classic ? "Opened Combo.r2m (classic, 22 states, 4231 frames)"
+                                                        : "Opened Combo.r2m (piano roll, 5 branches, 4231 frames)");
+}
+int SelectedBranch() { return 3; }
+void SelectBranch(int) {}
+int SelectedState() { return 21; }
+void SelectState(int) {}
 std::vector<TreeNode> StateTree() { return g_tree; }
+bool StateLabel(int index, char* out, size_t size)
+{
+    snprintf(out, size, "%d/22  12/12 15:42:07  frame 4231", index + 1);
+    return true;
+}
+bool ReadOnly() { return g_workflow == Workflow::PianoRoll; }
+std::vector<BranchInfo> Branches() { return { std::begin(kBranches), std::end(kBranches) }; }
+int BranchCount() { return kBranchCount; }
+bool DeleteBranch(int) { return false; }
+bool BranchLabel(int index, char* out, size_t size)
+{
+    if (index < 0 || index >= kBranchCount)
+        return false;
+    int y, mo, d, h, mi, sec, frame;
+    swscanf_s(kBranches[index].name.c_str(), L"%4d%2d%2d-%2d%2d%2d_f%d", &y, &mo, &d, &h, &mi, &sec, &frame);
+    snprintf(out, size, "%d/%d  %02d/%02d %02d:%02d:%02d  frame %d", index + 1, kBranchCount, mo, d, h, mi, sec,
+             kBranches[index].frame);
+    return true;
+}
+int AnchorCount() { return 1 + kCurrentFrame / kAnchorInterval; }
+std::vector<int> AnchorFrames(int first, int last)
+{
+    std::vector<int> out;
+    for (int f = 0; f <= kCurrentFrame; f += kAnchorInterval)
+        if (f >= first && f <= last)
+            out.push_back(f);
+    return out;
+}
 int MovieFrames() { return kMovieFrames; }
 uint64_t MovieVersion() { return 1; }
 bool MovieInput(int frame, int player, uint8_t* out, size_t, uint64_t* bits)
@@ -101,30 +148,37 @@ bool EditableInput(int frame, int player, uint8_t* out, size_t size, uint64_t* b
     return MovieInput(frame, player, out, size, bits);
 }
 bool EditMovie(int, int, const uint8_t*, uint64_t) { return true; }
-int SeekStart(int, int*) { return -1; }
 int TimelineFrame() { return kCurrentFrame; }
 }  // namespace project
 namespace states
 {
 void RequestSave() {}
 void RequestLoad(int) {}
-int Selected() { return 21; }
+int Selected() { return g_workflow == project::Workflow::Classic ? 21 : 3; }
 void SelectRelative(int) {}
-bool Label(int, char* out, size_t size)
+bool Label(int index, char* out, size_t size)
 {
-    snprintf(out, size, "22/22  12/12 15:42:07  frame 4231");
-    return true;
+    return g_workflow == project::Workflow::Classic ? project::StateLabel(index, out, size)
+                                                     : project::BranchLabel(index, out, size);
 }
-void LastMessage(char* out, size_t size) { snprintf(out, size, "Saved a new state at frame 4231"); }
+void LastMessage(char* out, size_t size)
+{
+    snprintf(out, size, g_workflow == project::Workflow::Classic ? "Saved a new state at frame 4231" : "Loaded branch 4");
+}
 }  // namespace states
 namespace playback
 {
 void ToggleMode() {}
+bool Active() { return true; }
 void PlayBranch(int) {}
-bool Active() { return false; }
-void Describe(char* out, size_t size) { snprintf(out, size, "Read+write: recording the movie"); }
+void Describe(char* out, size_t size)
+{
+    if (g_workflow == project::Workflow::Classic)
+        snprintf(out, size, "Read+write: recording frame 4231");
+    else
+        snprintf(out, size, "Read-only: playing frame %d / %d", kCurrentFrame, kMovieFrames - 1);
+}
 void BeforeEdit() {}
-void AfterEdit() {}
 void SeekTo(int) {}
 int SeekTarget() { return -1; }
 }  // namespace playback
@@ -299,7 +353,7 @@ int wmain(int argc, wchar_t** argv)
     ULONG_PTR token = 0;
     Gdiplus::GdiplusStartup(&token, &startup, nullptr);
 
-    // A branching TAS: 22 states.
+    // Classic: a branching TAS of 22 save states.
     struct Edge { int state, parent; bool onMovie; };
     const Edge edges[] = {
         { 1, 0, true },   { 2, 1, true },   { 3, 2, false },  { 4, 3, false },  { 5, 2, false },
@@ -318,7 +372,7 @@ int wmain(int argc, wchar_t** argv)
     // Paused mid-match, player 1 holding an up-forward aerial with Attack.
     g_paused = true;
     g_gameAdvance = true;
-    g_frame = 4231;
+    g_frame = kCurrentFrame;
     PlayerInput& p1 = g_players[0];
     p1.x = 90;
     p1.y = 64;
@@ -351,13 +405,12 @@ int wmain(int argc, wchar_t** argv)
         };
     };
     Shot player1 = Render(kPlayer1Panel, 300, 398, input(0));
-    Shot player2 = Render(kPlayer2Panel, 300, 398, input(1));
     Shot statesPanel = Render(kStatesPanel, 300, 316, [](HWND window) { PaintStates(window); });
-    Shot branches = Render(kBranchesPanel, 360, 430, [](HWND window) { PaintTimeline(window); });
+    Shot branches = Render(kBranchesPanel, 360, 300, [](HWND window) { PaintBranches(window); });
     // Settings, partway through giving "Hitboxes on/off" a key.
     g_settingsOpen = true;
     hotkeys::StartCapture(hotkeys::kToggleHitboxes);
-    Shot settings = Render(kSettingsPanel, 300, 410, [](HWND window) { PaintSettings(window); });
+    Shot settings = Render(kSettingsPanel, 300, 436, [](HWND window) { PaintSettings(window); });
     hotkeys::CancelCapture();
     // The piano roll, with frames 147-152 selected (clicked like a user would:
     // a paint first lays it out).
@@ -375,23 +428,33 @@ int wmain(int argc, wchar_t** argv)
 
     SavePng(player1.bitmap, out + L"\\player.png");
     SavePng(statesPanel.bitmap, out + L"\\states.png");
-    SavePng(branches.bitmap, out + L"\\timeline.png");
+    SavePng(branches.bitmap, out + L"\\branches.png");
     SavePng(settings.bitmap, out + L"\\settings.png");
     SavePng(pianoRoll.bitmap, out + L"\\pianoroll.png");
+
+    // The classic workflow: its project panel and the branch tree.
+    g_workflow = project::Workflow::Classic;
+    g_frame = 4231;
+    Shot classicStates = Render(kStatesPanel, 300, 316, [](HWND window) { PaintStates(window); });
+    Shot tree = Render(kBranchesPanel, 360, 430, [](HWND window) { PaintTimeline(window); });
+    SavePng(classicStates.bitmap, out + L"\\states-classic.png");
+    SavePng(tree.bitmap, out + L"\\timeline.png");
+    g_workflow = project::Workflow::PianoRoll;
+    g_frame = kCurrentFrame;
 
     // Every panel together, as F1 shows them.
     const int pad = 36, gap = 24;
     std::vector<std::pair<POINT, Shot>> placed;
     int x = pad;
+    // Player 1 | project & branches over the branch list | the piano roll.
     placed.push_back({ { x, pad }, player1 });
     x += player1.width + gap;
-    placed.push_back({ { x, pad }, player2 });
-    x += player2.width + gap;
     placed.push_back({ { x, pad }, statesPanel });
-    x += statesPanel.width + gap;
-    placed.push_back({ { x, pad }, branches });
-    x += branches.width + pad;
-    int height = pad * 2 + branches.height;
+    placed.push_back({ { x, pad + statesPanel.height + gap }, branches });
+    x += std::max(statesPanel.width, branches.width) + gap;
+    placed.push_back({ { x, pad }, pianoRoll });
+    x += pianoRoll.width + pad;
+    int height = pad * 2 + std::max(pianoRoll.height, statesPanel.height + gap + branches.height);
     SaveComposite(out + L"\\overlay.png", placed, x, height);
 
     SaveBanner(out + L"\\banner.png");

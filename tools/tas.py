@@ -5,10 +5,12 @@ Usage (Windows Python only; MSYS/Cygwin Pythons can't open the pipe):
     tools\tas.cmd <command>         send one command and print the reply
     (or: py tools/tas.py ...)
 
-Commands: pause, resume, step [n], save, load [n], states, status, hitboxes [on|off], trace on|off
-          mode [ro|rw]                 show or set read-only / read+write
-          play                         read-only, then load the selected state (plays the movie)
-          branch <n>                   play the branch to state n (from an earlier state on it)
+Commands: pause, resume, step [n], status, hitboxes [on|off], trace on|off
+          goto <frame>                 go to a movie frame (load the save state before it, replay to it)
+          save                         a new branch at the current frame
+          load [n]                     load branch n (or the selected one): it becomes the movie
+          branches                     list the branches
+          mode [ro|rw]                 show or set read-only (plays the movie) / read+write (records)
           project                      the open TAS project (.r2m)
           project save
           project new|open|saveas <path>
@@ -40,10 +42,10 @@ def send(command):
 def interactive():
     print("Rivals 2 TAS controller. Enter = step 1 frame, q = quit.")
     print("In game: Num9 pauses, then advances one frame per press. Num6 resumes.")
-    print("         Num7 saves a new state, Num8 loads the selected one.")
-    print("         Num4 switches read-only (loading plays the movie) / read+write (re-records).")
-    print("Commands: pause, resume, step [n], save, load [n], states, mode [ro|rw], play,")
-    print("          status, hitboxes [on|off], trace on|off,")
+    print("         Num7 makes a new branch, Num8 loads the selected one.")
+    print("         Num4 switches read-only (plays the movie) / read+write (records into it).")
+    print("Commands: pause, resume, step [n], goto <frame>, save, load [n], branches,")
+    print("          mode [ro|rw], status, hitboxes [on|off], trace on|off,")
     print("          project [save | new <path> | open <path> | saveas <path>]")
     while True:
         try:

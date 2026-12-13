@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 
 #include "inputs.h"
 #include "shared.h"
@@ -20,7 +21,7 @@ namespace
 {
 
 constexpr char kMagic[8] = { 'R', '2', 'M', 'P', 'R', 'O', 'J', '1' };
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 constexpr char kStateMagic[8] = { 'R', '2', 'T', 'A', 'S', 'S', 'T', '1' };  // .r2state files
 constexpr size_t kStateFrameOffset = 16;  // .r2state: magic, version, build stamp, then the match frame
 
@@ -28,6 +29,7 @@ constexpr int kPlayers = 4;
 constexpr size_t kInputBytes = 30;  // inputs are 147 bits
 constexpr int kMaxFrames = 2000000;  // over 9 hours at 60 fps
 constexpr DWORD kAutosaveMs = 5000;
+constexpr int kFileAnchorSpacing = 60;  // anchors kept in the file: about one a second
 
 struct PlayerInput
 {
@@ -47,28 +49,51 @@ struct FrameInput
 
 using InputLog = std::vector<FrameInput>;
 
+// A classic save state.
 struct State
 {
     std::wstring name;
-    std::vector<uint8_t> data;  // the .r2state bytes
-    int frame = -1;             // the match frame it was saved at
-    std::vector<uint8_t> inputs;  // encoded input log up to `frame`; empty: none (imported)
+    std::vector<uint8_t> data;    // the .r2state bytes
+    int frame = -1;               // the match frame it was saved at
+    std::vector<uint8_t> inputs;  // encoded input log up to `frame`; empty: none
+};
+
+// A piano roll branch.
+struct Branch
+{
+    std::wstring name;
+    int frame = -1;               // where its save state was made
+    std::vector<uint8_t> state;   // the .r2state bytes
+    std::vector<uint8_t> inputs;  // its movie, encoded
 };
 
 struct Contents
 {
-    std::vector<State> states;
-    int selected = -1;
     InputLog movie;
     bool readOnly = false;
+    Workflow workflow = Workflow::PianoRoll;
+    // Classic
+    std::vector<State> states;
+    int selectedState = -1;
+    // Piano roll
+    std::map<int, std::vector<uint8_t>> anchors;  // match frame -> .r2state bytes
+    std::vector<Branch> branches;
+    int selectedBranch = -1;
 };
 
-// A load PrepareLoad checked, applied when the game's LoadState runs.
+// What a load that's been prepared will apply once the game loads it.
 struct PendingLoad
 {
-    bool valid = false;
-    bool hasInputs = false;
+    enum class Kind
+    {
+        None,
+        Anchor,  // piano roll
+        Branch,  // piano roll
+        State,   // classic
+    } kind = Kind::None;
     int frame = -1;
+    int branch = -1;
+    bool hasInputs = false;  // classic: the state has inputs of its own
     InputLog inputs;
 };
 
@@ -76,21 +101,18 @@ CRITICAL_SECTION g_lock;  // everything below
 std::wstring g_path;
 Contents g_project;
 bool g_dirty = false;
-InputLog g_timeline;   // the current match's inputs, from its start or the loaded state
-bool g_onMovie = false;  // the current match is on the movie's timeline
+InputLog g_timeline;     // what the current match has played
+bool g_onMovie = false;  // the match follows the movie (project.h)
 PendingLoad g_pendingLoad;
-// Playing a branch (PrepareBranch): read-only plays this state's inputs
-// instead of the movie, which is left alone. Armed until the start state's
-// load is prepared, then active until another load, a mode switch, a new
-// match or another project.
+// Classic: playing a branch (PrepareBranchPlay) plays this state's inputs
+// instead of the movie. Armed until the start state's load is prepared, then
+// active until another load, a mode switch, a new match or another project.
 InputLog g_branch;
 bool g_branchArmed = false;
 bool g_branchActive = false;
 char g_message[200] = "";
-// Bumped when the state list or the movie changes; the timeline tree is
-// rebuilt from them.
-uint64_t g_statesVersion = 1;
 uint64_t g_movieVersion = 1;
+uint64_t g_statesVersion = 1;  // classic: the state list changed (the tree is rebuilt)
 
 CRITICAL_SECTION g_writeLock;  // one file write at a time
 HANDLE g_saveNow = nullptr;    // wakes the background thread
@@ -317,9 +339,10 @@ bool DecodeLog(const uint8_t* in, size_t size, InputLog& log)
     return true;
 }
 
-// Records one player's input at `frame`: anything after it belongs to another
-// timeline and is dropped. Returns true if the log changed.
-bool Put(InputLog& log, size_t frame, int player, const PlayerInput& input)
+// Classic recording: sets one player's input on a frame; the frames after it
+// are a timeline that's no longer being played, so they're dropped. Returns
+// true if the log changed.
+bool PutTruncate(InputLog& log, size_t frame, int player, const PlayerInput& input)
 {
     bool changed = false;
     if (frame + 1 < log.size())
@@ -340,6 +363,18 @@ bool Put(InputLog& log, size_t frame, int player, const PlayerInput& input)
     return changed;
 }
 
+// Sets one player's input on a frame, extending the log if needed and
+// keeping the frames after it. Returns true if it changed.
+bool Put(InputLog& log, size_t frame, int player, const PlayerInput& input)
+{
+    if (frame >= log.size())
+        log.resize(frame + 1);
+    if (Same(log[frame].players[player], input))
+        return false;
+    log[frame].players[player] = input;
+    return true;
+}
+
 InputLog Prefix(const InputLog& log, int frame)
 {
     InputLog out(log.begin(), log.begin() + std::min<size_t>(log.size(), static_cast<size_t>(frame) + 1));
@@ -354,6 +389,90 @@ int StateFileFrame(const std::vector<uint8_t>& data)
     if (data.size() >= kStateFrameOffset + 4 && memcmp(data.data(), kStateMagic, 8) == 0)
         memcpy(&frame, &data[kStateFrameOffset], 4);
     return frame;
+}
+
+// The frame count in an encoded input log's header.
+int EncodedFrames(const std::vector<uint8_t>& encoded)
+{
+    uint32_t frames = 0;
+    if (encoded.size() >= 4)
+        memcpy(&frames, encoded.data(), 4);
+    return static_cast<int>(frames);
+}
+
+// Encoded logs are a 5-byte header (frame count, player count), then each
+// frame's bytes, which depend only on that frame and the ones before it. So
+// one log is the start of another exactly when its bytes after the header
+// are a prefix of the other's.
+bool EncodedPrefix(const std::vector<uint8_t>& shorter, const std::vector<uint8_t>& longer)
+{
+    constexpr size_t kHeader = 5;
+    return shorter.size() >= kHeader && longer.size() >= shorter.size() &&
+           memcmp(shorter.data() + kHeader, longer.data() + kHeader, shorter.size() - kHeader) == 0;
+}
+
+// The first frame where two logs differ (the shorter one's length if one is
+// the start of the other).
+int FirstDifference(const InputLog& a, const InputLog& b)
+{
+    size_t n = std::min(a.size(), b.size());
+    for (size_t f = 0; f < n; ++f)
+        for (int p = 0; p < kPlayers; ++p)
+            if (!Same(a[f].players[p], b[f].players[p]))
+                return static_cast<int>(f);
+    return static_cast<int>(n);
+}
+
+// --------------------------------------------------------------------------
+// Movie bookkeeping (call with g_lock held)
+// --------------------------------------------------------------------------
+
+void MovieChangedLocked()
+{
+    g_dirty = true;
+    ++g_movieVersion;
+}
+
+// Anchors from `frame` on were made with inputs that have now changed.
+void DropAnchorsFromLocked(int frame)
+{
+    auto& anchors = g_project.anchors;
+    anchors.erase(anchors.lower_bound(frame), anchors.end());
+}
+
+// Classic: the match is (now) on the movie's timeline. In read+write the movie
+// becomes what the match has played (its later frames are dropped).
+void JoinMovieLocked()
+{
+    g_onMovie = true;
+    if (!g_project.readOnly)
+    {
+        DropAnchorsFromLocked(FirstDifference(g_project.movie, g_timeline));
+        g_project.movie = g_timeline;
+        MovieChangedLocked();
+    }
+}
+
+// True if some branch holds exactly the current movie (or it's empty).
+bool MovieInBranchLocked()
+{
+    if (g_project.movie.empty())
+        return true;
+    std::vector<uint8_t> movie = EncodeLog(g_project.movie, g_project.movie.size());
+    for (const Branch& branch : g_project.branches)
+        if (branch.inputs == movie)
+            return true;
+    return false;
+}
+
+std::wstring NowName(int frame)
+{
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    wchar_t name[64];
+    swprintf_s(name, L"%04d%02d%02d-%02d%02d%02d_f%d", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+               now.wSecond, frame);
+    return name;
 }
 
 // --------------------------------------------------------------------------
@@ -382,9 +501,22 @@ std::vector<uint8_t> Serialize(const Contents& project)
     put(kMagic, 8);
     put32(kVersion);
 
+    size_t chunk = begin("INPT");
+    std::vector<uint8_t> movie = EncodeLog(project.movie, project.movie.size());
+    put(movie.data(), movie.size());
+    end(chunk);
+
+    chunk = begin("MODE");
+    put32(project.readOnly ? 1 : 0);
+    end(chunk);
+
+    chunk = begin("FLOW");
+    put32(project.workflow == Workflow::Classic ? 0 : 1);
+    end(chunk);
+
     for (const State& state : project.states)
     {
-        size_t chunk = begin("STAT");
+        chunk = begin("STAT");
         put16(static_cast<uint16_t>(state.name.size()));
         put(state.name.data(), state.name.size() * sizeof(wchar_t));
         put32(static_cast<uint32_t>(state.data.size()));
@@ -395,17 +527,39 @@ std::vector<uint8_t> Serialize(const Contents& project)
         end(chunk);
     }
 
-    size_t chunk = begin("SELS");
-    put32(static_cast<uint32_t>(project.selected));
+    chunk = begin("SELS");
+    put32(static_cast<uint32_t>(project.selectedState));
     end(chunk);
 
-    chunk = begin("MODE");
-    put32(project.readOnly ? 1 : 0);
-    end(chunk);
+    // About one anchor a second goes in the file; the rest are remade as the
+    // movie plays.
+    int last = -kFileAnchorSpacing;
+    for (const auto& [frame, state] : project.anchors)
+    {
+        if (frame - last < kFileAnchorSpacing)
+            continue;
+        last = frame;
+        chunk = begin("ANCH");
+        put32(static_cast<uint32_t>(frame));
+        put(state.data(), state.size());
+        end(chunk);
+    }
 
-    chunk = begin("INPT");
-    std::vector<uint8_t> movie = EncodeLog(project.movie, project.movie.size());
-    put(movie.data(), movie.size());
+    for (const Branch& branch : project.branches)
+    {
+        chunk = begin("BRCH");
+        put16(static_cast<uint16_t>(branch.name.size()));
+        put(branch.name.data(), branch.name.size() * sizeof(wchar_t));
+        put32(static_cast<uint32_t>(branch.frame));
+        put32(static_cast<uint32_t>(branch.state.size()));
+        put(branch.state.data(), branch.state.size());
+        put32(static_cast<uint32_t>(branch.inputs.size()));
+        put(branch.inputs.data(), branch.inputs.size());
+        end(chunk);
+    }
+
+    chunk = begin("SELB");
+    put32(static_cast<uint32_t>(project.selectedBranch));
     end(chunk);
     return out;
 }
@@ -433,6 +587,8 @@ bool Parse(const std::vector<uint8_t>& in, Contents& project, const char** error
         return false;
     }
     *error = "the file is damaged";
+    // Versions 1 and 2 were classic only.
+    project.workflow = version <= 2 ? Workflow::Classic : Workflow::PianoRoll;
     while (at < in.size())
     {
         char tag[4];
@@ -440,7 +596,45 @@ bool Parse(const std::vector<uint8_t>& in, Contents& project, const char** error
         if (!get(tag, 4) || !get(&size, 4) || size > in.size() - at)
             return false;
         size_t end = at + size;
-        if (memcmp(tag, "STAT", 4) == 0)
+        auto bytesUntilEnd = [&](std::vector<uint8_t>& out, uint32_t count) {
+            if (at > end || count > end - at)
+                return false;
+            out.assign(in.begin() + at, in.begin() + at + count);
+            at += count;
+            return true;
+        };
+        if (memcmp(tag, "INPT", 4) == 0)
+        {
+            if (!DecodeLog(&in[at], end - at, project.movie))
+                return false;
+            at = end;
+        }
+        else if (memcmp(tag, "ANCH", 4) == 0 && version >= 3)
+        {
+            uint32_t frame = 0;
+            std::vector<uint8_t> state;
+            if (!get(&frame, 4) || !bytesUntilEnd(state, static_cast<uint32_t>(end - at)))
+                return false;
+            project.anchors[static_cast<int>(frame)] = std::move(state);
+        }
+        else if (memcmp(tag, "BRCH", 4) == 0 && version >= 3)
+        {
+            Branch branch;
+            uint16_t length = 0;
+            uint32_t frame = 0, bytes = 0;
+            if (!get(&length, 2))
+                return false;
+            branch.name.resize(length);
+            if (!get(&branch.name[0], length * sizeof(wchar_t)) || !get(&frame, 4) || !get(&bytes, 4) ||
+                !bytesUntilEnd(branch.state, bytes) || !get(&bytes, 4) || !bytesUntilEnd(branch.inputs, bytes))
+                return false;
+            branch.frame = static_cast<int>(frame);
+            InputLog check;
+            if (!DecodeLog(branch.inputs.data(), branch.inputs.size(), check))
+                return false;
+            project.branches.push_back(std::move(branch));
+        }
+        else if (memcmp(tag, "STAT", 4) == 0)
         {
             State state;
             uint16_t length = 0;
@@ -448,26 +642,22 @@ bool Parse(const std::vector<uint8_t>& in, Contents& project, const char** error
             if (!get(&length, 2))
                 return false;
             state.name.resize(length);
-            if (!get(&state.name[0], length * sizeof(wchar_t)) || !get(&bytes, 4) || at > end || bytes > end - at)
+            if (!get(&state.name[0], length * sizeof(wchar_t)) || !get(&bytes, 4) || !bytesUntilEnd(state.data, bytes))
                 return false;
-            state.data.assign(in.begin() + at, in.begin() + at + bytes);
-            at += bytes;
             if (version >= 2)
             {
                 uint32_t frame = 0, inputs = 0;
-                if (!get(&frame, 4) || !get(&inputs, 4) || at > end || inputs > end - at)
+                if (!get(&frame, 4) || !get(&inputs, 4) || !bytesUntilEnd(state.inputs, inputs))
                     return false;
                 state.frame = static_cast<int>(frame);
-                state.inputs.assign(in.begin() + at, in.begin() + at + inputs);
-                at += inputs;
-                InputLog check;
-                if (!state.inputs.empty() && !DecodeLog(state.inputs.data(), state.inputs.size(), check))
-                    return false;
             }
             else
             {
                 state.frame = StateFileFrame(state.data);
             }
+            InputLog check;
+            if (!state.inputs.empty() && !DecodeLog(state.inputs.data(), state.inputs.size(), check))
+                return false;
             project.states.push_back(std::move(state));
         }
         else if (memcmp(tag, "SELS", 4) == 0)
@@ -475,7 +665,21 @@ bool Parse(const std::vector<uint8_t>& in, Contents& project, const char** error
             uint32_t selected = 0;
             if (!get(&selected, 4))
                 return false;
-            project.selected = static_cast<int>(selected);
+            project.selectedState = static_cast<int>(selected);
+        }
+        else if (memcmp(tag, "SELB", 4) == 0)
+        {
+            uint32_t selected = 0;
+            if (!get(&selected, 4))
+                return false;
+            project.selectedBranch = static_cast<int>(selected);
+        }
+        else if (memcmp(tag, "FLOW", 4) == 0)
+        {
+            uint32_t flow = 0;
+            if (!get(&flow, 4))
+                return false;
+            project.workflow = flow == 0 ? Workflow::Classic : Workflow::PianoRoll;
         }
         else if (memcmp(tag, "MODE", 4) == 0)
         {
@@ -484,53 +688,28 @@ bool Parse(const std::vector<uint8_t>& in, Contents& project, const char** error
                 return false;
             project.readOnly = mode == 1;
         }
-        else if (memcmp(tag, "INPT", 4) == 0)
-        {
-            if (!DecodeLog(&in[at], end - at, project.movie))
-                return false;
-            at = end;
-        }
         if (at > end)
             return false;
         at = end;  // also skips chunks this version doesn't know
     }
+
     // Version 1 states had no inputs of their own: give each the movie up to
     // its frame.
     if (version == 1)
         for (State& state : project.states)
             if (state.frame >= 0)
                 state.inputs = EncodeLog(project.movie, static_cast<size_t>(state.frame) + 1);
-    if (project.selected < -1 || project.selected >= static_cast<int>(project.states.size()))
-        project.selected = static_cast<int>(project.states.size()) - 1;
+    if (project.selectedState < -1 || project.selectedState >= static_cast<int>(project.states.size()))
+        project.selectedState = static_cast<int>(project.states.size()) - 1;
+    if (project.selectedBranch < -1 || project.selectedBranch >= static_cast<int>(project.branches.size()))
+        project.selectedBranch = static_cast<int>(project.branches.size()) - 1;
     *error = nullptr;
     return true;
 }
 
-// --------------------------------------------------------------------------
-// Movie bookkeeping (call with g_lock held)
-// --------------------------------------------------------------------------
-
-bool WritingLocked()
-{
-    return !g_project.readOnly && g_onMovie;
-}
-
-// The match is (now) on the movie's timeline: in read+write, the movie
-// continues from what the match has played.
-void JoinMovieLocked()
-{
-    g_onMovie = true;
-    if (!g_project.readOnly)
-    {
-        g_project.movie = g_timeline;
-        g_dirty = true;
-        ++g_movieVersion;
-    }
-}
-
 // Switches to another project (already read), saving the current one first.
-// The current match stays as it is; it's on the new project's movie only if
-// that movie is empty.
+// The current match only follows the new movie if it's empty (recording
+// starts here).
 void SwitchTo(const std::wstring& path, Contents contents)
 {
     SaveNow();
@@ -540,12 +719,13 @@ void SwitchTo(const std::wstring& path, Contents contents)
         g_project = std::move(contents);
         g_dirty = false;
         g_pendingLoad = PendingLoad{};
-        g_onMovie = false;
         g_branchArmed = g_branchActive = false;
         ++g_statesVersion;
+        g_onMovie = g_project.movie.empty();
+        if (g_onMovie)
+            g_project.movie = g_timeline;  // the match so far starts the movie
         ++g_movieVersion;
-        if (g_project.movie.empty())
-            JoinMovieLocked();
+        g_dirty = g_onMovie && !g_project.movie.empty();
     }
     Remember(path);
 }
@@ -586,6 +766,7 @@ DWORD WINAPI Worker(LPVOID)
 }  // namespace
 
 // ----------------------------------------------------------------------------
+// Files
 
 void Start()
 {
@@ -626,9 +807,12 @@ bool Open(const std::wstring& path)
     DWORD backupError = 0;
     if (!WriteWhole(path + L".bak", bytes, &backupError))
         TasLog("project: couldn't write the backup (error %lu)", backupError);
-    size_t states = contents.states.size(), frames = contents.movie.size();
+    bool classic = contents.workflow == Workflow::Classic;
+    size_t items = classic ? contents.states.size() : contents.branches.size(), frames = contents.movie.size();
     SwitchTo(path, std::move(contents));
-    SetMessage("Opened %s (%zu states, %zu frames)", Narrow(FileName(path, true)).c_str(), states, frames);
+    SetMessage("Opened %s (%s, %zu %s%s, %zu frames)", Narrow(FileName(path, true)).c_str(),
+               classic ? "classic" : "piano roll", items, classic ? "state" : "branch",
+               items == 1 ? "" : (classic ? "s" : "es"), frames);
     return true;
 }
 
@@ -678,41 +862,6 @@ bool SaveNow()
     return ok;
 }
 
-int ImportStates(const std::vector<std::wstring>& files)
-{
-    int added = 0;
-    for (const std::wstring& file : files)
-    {
-        std::vector<uint8_t> bytes;
-        if (!ReadWhole(file, bytes) || bytes.size() < 8 || memcmp(bytes.data(), kStateMagic, 8) != 0)
-        {
-            SetMessage("%s isn't a save state file", Narrow(FileName(file, true)).c_str());
-            continue;
-        }
-        std::wstring name = FileName(file, false);
-        if (HasState(name))
-            continue;
-        {
-            Lock lock;
-            State state;
-            state.name = name;
-            state.frame = StateFileFrame(bytes);
-            state.data = std::move(bytes);
-            g_project.states.push_back(std::move(state));
-            g_project.selected = static_cast<int>(g_project.states.size()) - 1;
-            g_dirty = true;
-            ++g_statesVersion;
-        }
-        ++added;
-    }
-    if (added)
-    {
-        SetEvent(g_saveNow);
-        SetMessage("Added %d save state(s) to the project", added);
-    }
-    return added;
-}
-
 std::wstring Path()
 {
     Lock lock;
@@ -734,8 +883,10 @@ void Describe(char* out, size_t size)
         snprintf(out, size, "Opening project...");
         return;
     }
-    snprintf(out, size, "%s: %zu state%s, %zu frames%s", Narrow(FileName(g_path, false)).c_str(),
-             g_project.states.size(), g_project.states.size() == 1 ? "" : "s", g_project.movie.size(),
+    bool classic = g_project.workflow == Workflow::Classic;
+    size_t items = classic ? g_project.states.size() : g_project.branches.size();
+    snprintf(out, size, "%s: %zu %s%s, %zu frames%s", Narrow(FileName(g_path, false)).c_str(), items,
+             classic ? "state" : "branch", items == 1 ? "" : (classic ? "s" : "es"), g_project.movie.size(),
              g_dirty ? " (saving...)" : "");
 }
 
@@ -745,52 +896,94 @@ void Message(char* out, size_t size)
     strcpy_s(out, size, g_message);
 }
 
+// ----------------------------------------------------------------------------
+// Workflow
+
+Workflow GetWorkflow()
+{
+    Lock lock;
+    return g_project.workflow;
+}
+
+void SetWorkflow(Workflow workflow)
+{
+    {
+        Lock lock;
+        if (g_project.workflow == workflow)
+            return;
+        g_project.workflow = workflow;
+        g_pendingLoad = PendingLoad{};
+        g_branchArmed = g_branchActive = false;
+        g_dirty = true;
+    }
+    SetMessage("Workflow: %s", workflow == Workflow::Classic ? "classic" : "piano roll");
+}
+
+// ----------------------------------------------------------------------------
+// Classic: save states
+
 int StateCount()
 {
     Lock lock;
     return static_cast<int>(g_project.states.size());
 }
 
-int Selected()
+int SelectedState()
 {
     Lock lock;
-    return g_project.selected;
+    return g_project.selectedState;
 }
 
-void SelectRelative(int delta)
+void SelectState(int index)
+{
+    Lock lock;
+    if (index >= 0 && index < static_cast<int>(g_project.states.size()) && index != g_project.selectedState)
+    {
+        g_project.selectedState = index;
+        g_dirty = true;
+    }
+}
+
+void SelectStateRelative(int delta)
 {
     Lock lock;
     int count = static_cast<int>(g_project.states.size());
     if (count > 0)
     {
-        int selected = g_project.selected < 0 ? 0 : g_project.selected;
-        g_project.selected = (selected + delta % count + count) % count;
+        int selected = g_project.selectedState < 0 ? 0 : g_project.selectedState;
+        g_project.selectedState = (selected + delta % count + count) % count;
         g_dirty = true;
     }
 }
 
-void Select(int index)
+bool StateLabel(int index, char* out, size_t size)
 {
     Lock lock;
-    if (index >= 0 && index < static_cast<int>(g_project.states.size()) && index != g_project.selected)
-    {
-        g_project.selected = index;
-        g_dirty = true;
-    }
+    int count = static_cast<int>(g_project.states.size());
+    if (index < 0 || index >= count)
+        return false;
+    // "20261111-213045_f1520" -> "3/7  11/11 21:30:45  frame 1520"
+    std::string name = Narrow(g_project.states[index].name);
+    int y, mo, d, h, mi, sec, frame = -1;
+    if (sscanf_s(name.c_str(), "%4d%2d%2d-%2d%2d%2d_f%d", &y, &mo, &d, &h, &mi, &sec, &frame) >= 6)
+        snprintf(out, size, "%d/%d  %02d/%02d %02d:%02d:%02d  frame %d", index + 1, count, mo, d, h, mi, sec,
+                 g_project.states[index].frame);
+    else
+        snprintf(out, size, "%d/%d  %s", index + 1, count, name.c_str());
+    return true;
+}
+
+bool HasState(const std::wstring& name)
+{
+    Lock lock;
+    for (const State& state : g_project.states)
+        if (state.name == name)
+            return true;
+    return false;
 }
 
 std::vector<TreeNode> StateTree()
 {
-    // Encoded input logs are a 5-byte header (frame count, player count),
-    // then each frame's bytes, which depend only on that frame and the ones
-    // before it. So one history is the start of another exactly when its
-    // bytes after the header are a prefix of the other's: no decoding needed.
-    static constexpr size_t kHeader = 5;
-    auto payloadPrefix = [](const std::vector<uint8_t>& shorter, const std::vector<uint8_t>& longer) {
-        return shorter.size() >= kHeader && longer.size() >= shorter.size() &&
-               memcmp(shorter.data() + kHeader, longer.data() + kHeader, shorter.size() - kHeader) == 0;
-    };
-
     static std::vector<TreeNode> tree;
     static uint64_t treeStates = 0, treeMovie = 0;
     static ULONGLONG movieChecked = 0;
@@ -816,7 +1009,7 @@ std::vector<TreeNode> StateTree()
                     continue;
                 if (node.parent >= 0 && states[node.parent].frame >= states[a].frame)
                     continue;  // keep the latest one
-                if (payloadPrefix(states[a].inputs, states[b].inputs))
+                if (EncodedPrefix(states[a].inputs, states[b].inputs))
                     node.parent = static_cast<int>(a);
             }
         }
@@ -834,79 +1027,78 @@ std::vector<TreeNode> StateTree()
             const State& state = states[node.index];
             node.onMovie = !state.inputs.empty() && state.frame >= 0 &&
                            static_cast<size_t>(state.frame) < g_project.movie.size() &&
-                           payloadPrefix(state.inputs, movie);
+                           EncodedPrefix(state.inputs, movie);
         }
     }
     return tree;
 }
 
-std::wstring StateName(int index)
-{
-    Lock lock;
-    return index >= 0 && index < static_cast<int>(g_project.states.size()) ? g_project.states[index].name
-                                                                          : std::wstring();
-}
-
-bool HasState(const std::wstring& name)
-{
-    Lock lock;
-    for (const State& state : g_project.states)
-        if (state.name == name)
-            return true;
-    return false;
-}
-
-bool StateData(int index, std::vector<uint8_t>& data, std::wstring& name)
-{
-    Lock lock;
-    if (index < 0)
-        index = g_project.selected;
-    if (index < 0 || index >= static_cast<int>(g_project.states.size()))
-        return false;
-    data = g_project.states[index].data;
-    name = g_project.states[index].name;
-    return true;
-}
-
-void SaveState(const std::wstring& name, std::vector<uint8_t> data, int matchFrame)
+void SaveState(const std::wstring& name, std::vector<uint8_t> state, int matchFrame)
 {
     {
         Lock lock;
-        State state;
-        state.name = name;
-        state.data = std::move(data);
-        state.frame = matchFrame;
+        State saved;
+        saved.name = name;
+        saved.data = std::move(state);
+        saved.frame = matchFrame;
         if (matchFrame >= 0)
-            state.inputs = EncodeLog(Prefix(g_timeline, matchFrame), static_cast<size_t>(matchFrame) + 1);
-        g_project.states.push_back(std::move(state));
-        g_project.selected = static_cast<int>(g_project.states.size()) - 1;
+            saved.inputs = EncodeLog(Prefix(g_timeline, matchFrame), static_cast<size_t>(matchFrame) + 1);
+        g_project.states.push_back(std::move(saved));
+        g_project.selectedState = static_cast<int>(g_project.states.size()) - 1;
         g_dirty = true;
         ++g_statesVersion;
     }
     SetEvent(g_saveNow);  // save states are written right away
 }
 
-bool ReadOnly()
+bool PrepareStateLoad(int index, std::vector<uint8_t>& data, std::wstring& name, const char** error)
 {
     Lock lock;
-    return g_project.readOnly;
+    g_pendingLoad = PendingLoad{};
+    // A branch's start state plays that branch; any other load, the movie.
+    bool branch = g_branchArmed;
+    g_branchArmed = false;
+    g_branchActive = false;
+    if (index < 0)
+        index = g_project.selectedState;
+    if (index < 0 || index >= static_cast<int>(g_project.states.size()))
+    {
+        *error = "no save state selected";
+        return false;
+    }
+    const State& state = g_project.states[index];
+    PendingLoad pending;
+    pending.kind = PendingLoad::Kind::State;
+    pending.frame = state.frame;
+    pending.hasInputs = !state.inputs.empty();
+    if (pending.hasInputs && !DecodeLog(state.inputs.data(), state.inputs.size(), pending.inputs))
+    {
+        *error = "its inputs are damaged";
+        return false;
+    }
+    // Read-only plays the movie (or the branch) on from the state, so the
+    // state has to be on it: the inputs that led to it match.
+    const InputLog& source = branch ? g_branch : g_project.movie;
+    if (g_project.readOnly && pending.hasInputs)
+    {
+        size_t frames = std::min(pending.inputs.size(), source.size());
+        for (size_t f = 0; f < frames; ++f)
+            for (int p = 0; p < kPlayers; ++p)
+                if (!Same(pending.inputs[f].players[p], source[f].players[p]))
+                {
+                    *error = branch ? "it isn't on that branch"
+                                    : "it isn't on the movie's timeline (switch to read+write to load it)";
+                    return false;
+                }
+    }
+    data = state.data;
+    name = state.name;
+    g_branchActive = branch;
+    g_pendingLoad = std::move(pending);
+    return true;
 }
 
-void SetReadOnly(bool readOnly)
-{
-    Lock lock;
-    if (g_project.readOnly == readOnly)
-        return;
-    g_project.readOnly = readOnly;
-    g_dirty = true;
-    // Read+write on the movie (or the branch being played): the movie
-    // continues from the frame the match is at (its later frames are dropped).
-    if (!readOnly && g_onMovie)
-        JoinMovieLocked();
-    g_branchArmed = g_branchActive = false;
-}
-
-bool PrepareBranch(int target, int* start, const char** error)
+bool PrepareBranchPlay(int target, int* start, const char** error)
 {
     std::vector<TreeNode> tree = StateTree();
     Lock lock;
@@ -920,7 +1112,7 @@ bool PrepareBranch(int target, int* start, const char** error)
     const State& state = g_project.states[target];
     if (state.inputs.empty())
     {
-        *error = "that state has no inputs of its own (imported)";
+        *error = "that state has no inputs of its own";
         return false;
     }
     // The states before it on its branch, nearest first.
@@ -933,7 +1125,7 @@ bool PrepareBranch(int target, int* start, const char** error)
         return false;
     }
     // From the selected state if it's on the way there, else from the start.
-    int selected = g_project.selected;
+    int selected = g_project.selectedState;
     *start = std::find(ancestors.begin(), ancestors.end(), selected) != ancestors.end() ? selected
                                                                                           : ancestors.back();
     InputLog branch;
@@ -953,25 +1145,324 @@ bool PlayingBranch()
     return g_branchActive;
 }
 
-int PlaybackFrames()
+// ----------------------------------------------------------------------------
+// Piano roll: branches
+
+std::vector<BranchInfo> Branches()
 {
     Lock lock;
-    return static_cast<int>((g_branchActive ? g_branch : g_project.movie).size());
+    std::vector<BranchInfo> out;
+    for (const Branch& branch : g_project.branches)
+        out.push_back({ branch.name, branch.frame, EncodedFrames(branch.inputs) });
+    return out;
 }
 
-bool PlaybackInput(int matchFrame, int player, uint8_t* out, size_t size, uint64_t* bits)
+int BranchCount()
 {
     Lock lock;
-    const InputLog& source = g_branchActive ? g_branch : g_project.movie;
-    if (matchFrame < 0 || matchFrame >= static_cast<int>(source.size()) || player < 0 || player >= kPlayers)
+    return static_cast<int>(g_project.branches.size());
+}
+
+int SelectedBranch()
+{
+    Lock lock;
+    return g_project.selectedBranch;
+}
+
+void SelectBranch(int index)
+{
+    Lock lock;
+    if (index >= 0 && index < static_cast<int>(g_project.branches.size()) && index != g_project.selectedBranch)
+    {
+        g_project.selectedBranch = index;
+        g_dirty = true;
+    }
+}
+
+void SelectBranchRelative(int delta)
+{
+    Lock lock;
+    int count = static_cast<int>(g_project.branches.size());
+    if (count > 0)
+    {
+        int selected = g_project.selectedBranch < 0 ? 0 : g_project.selectedBranch;
+        g_project.selectedBranch = (selected + delta % count + count) % count;
+        g_dirty = true;
+    }
+}
+
+bool BranchLabel(int index, char* out, size_t size)
+{
+    Lock lock;
+    int count = static_cast<int>(g_project.branches.size());
+    if (index < 0 || index >= count)
         return false;
-    const PlayerInput& input = source[matchFrame].players[player];
-    size_t bytes = (input.bits + 7) / 8;
-    if (!input.bits || bytes > size)
-        return false;
-    memcpy(out, input.data, bytes);
-    *bits = input.bits;
+    const Branch& branch = g_project.branches[index];
+    int y, mo, d, h, mi, s, frame;
+    if (swscanf_s(branch.name.c_str(), L"%4d%2d%2d-%2d%2d%2d_f%d", &y, &mo, &d, &h, &mi, &s, &frame) == 7)
+        snprintf(out, size, "%d/%d  %02d/%02d %02d:%02d:%02d  frame %d", index + 1, count, mo, d, h, mi, s,
+                 branch.frame);
+    else
+        snprintf(out, size, "%d/%d  %s  frame %d", index + 1, count, Narrow(branch.name).c_str(), branch.frame);
     return true;
+}
+
+bool HasBranch(const std::wstring& name)
+{
+    Lock lock;
+    for (const Branch& branch : g_project.branches)
+        if (branch.name == name)
+            return true;
+    return false;
+}
+
+void SaveBranch(const std::wstring& name, std::vector<uint8_t> state, int matchFrame)
+{
+    {
+        Lock lock;
+        Branch branch;
+        branch.name = name;
+        branch.frame = matchFrame;
+        branch.state = state;
+        // Following the movie: all of it, frames ahead included. Otherwise
+        // what the match played.
+        if (g_onMovie)
+        {
+            branch.inputs = EncodeLog(g_project.movie, g_project.movie.size());
+            if (matchFrame >= 0)
+                g_project.anchors[matchFrame] = std::move(state);
+        }
+        else
+        {
+            int frame = std::max(matchFrame, 0);
+            branch.inputs = EncodeLog(Prefix(g_timeline, frame), static_cast<size_t>(frame) + 1);
+        }
+        g_project.branches.push_back(std::move(branch));
+        g_project.selectedBranch = static_cast<int>(g_project.branches.size()) - 1;
+        g_dirty = true;
+    }
+    SetEvent(g_saveNow);  // branches are written right away
+}
+
+bool DeleteBranch(int index)
+{
+    {
+        Lock lock;
+        if (index < 0 || index >= static_cast<int>(g_project.branches.size()))
+            return false;
+        g_project.branches.erase(g_project.branches.begin() + index);
+        int count = static_cast<int>(g_project.branches.size());
+        if (g_project.selectedBranch >= count || g_project.selectedBranch > index)
+            --g_project.selectedBranch;
+        if (g_project.selectedBranch < 0 && count > 0)
+            g_project.selectedBranch = 0;
+        g_dirty = true;
+    }
+    SetEvent(g_saveNow);
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// Anchors
+
+bool WantsAnchor(int matchFrame)
+{
+    Lock lock;
+    if (g_project.workflow != Workflow::PianoRoll || !g_onMovie || matchFrame < 0 ||
+        matchFrame >= static_cast<int>(g_project.movie.size()))
+        return false;
+    auto& anchors = g_project.anchors;
+    auto after = anchors.upper_bound(matchFrame);
+    return after == anchors.begin() || matchFrame - std::prev(after)->first >= kAnchorInterval;
+}
+
+void AddAnchor(int matchFrame, std::vector<uint8_t> state)
+{
+    Lock lock;
+    if (!g_onMovie || matchFrame < 0 || matchFrame >= static_cast<int>(g_project.movie.size()))
+        return;
+    g_project.anchors[matchFrame] = std::move(state);
+    g_dirty = true;
+}
+
+int SeekStart(int frame)
+{
+    Lock lock;
+    auto after = g_project.anchors.upper_bound(frame);
+    return after == g_project.anchors.begin() ? -1 : std::prev(after)->first;
+}
+
+std::vector<int> AnchorFrames(int first, int last)
+{
+    Lock lock;
+    std::vector<int> out;
+    for (auto it = g_project.anchors.lower_bound(first); it != g_project.anchors.end() && it->first <= last; ++it)
+        out.push_back(it->first);
+    return out;
+}
+
+int AnchorCount()
+{
+    Lock lock;
+    return static_cast<int>(g_project.anchors.size());
+}
+
+// ----------------------------------------------------------------------------
+// Loading
+
+bool PrepareBranchLoad(int index, std::vector<uint8_t>& state, std::wstring& name, const char** error)
+{
+    Lock lock;
+    g_pendingLoad = PendingLoad{};
+    if (index < 0)
+        index = g_project.selectedBranch;
+    if (index < 0 || index >= static_cast<int>(g_project.branches.size()))
+    {
+        *error = "no branch selected";
+        return false;
+    }
+    const Branch& branch = g_project.branches[index];
+    state = branch.state;
+    name = branch.name;
+    g_pendingLoad.kind = PendingLoad::Kind::Branch;
+    g_pendingLoad.frame = branch.frame;
+    g_pendingLoad.branch = index;
+    return true;
+}
+
+bool PrepareAnchorLoad(int frame, std::vector<uint8_t>& state, const char** error)
+{
+    Lock lock;
+    g_pendingLoad = PendingLoad{};
+    auto it = g_project.anchors.find(frame);
+    if (it == g_project.anchors.end())
+    {
+        *error = "that frame's automatic save state is gone (the movie changed)";
+        return false;
+    }
+    state = it->second;
+    g_pendingLoad.kind = PendingLoad::Kind::Anchor;
+    g_pendingLoad.frame = frame;
+    return true;
+}
+
+void OnStateLoaded(int matchFrame)
+{
+    char message[200] = "";
+    {
+        Lock lock;
+        PendingLoad pending = g_pendingLoad;
+        g_pendingLoad = PendingLoad{};
+        if (matchFrame < 0)
+            return;
+        if (pending.kind == PendingLoad::Kind::Branch && pending.branch >= 0 &&
+            pending.branch < static_cast<int>(g_project.branches.size()))
+        {
+            // Work that isn't in any branch is kept as one first (with the
+            // latest anchor as its save state).
+            int kept = -1;
+            if (!MovieInBranchLocked() && !g_project.anchors.empty())
+            {
+                const auto& [frame, state] = *g_project.anchors.rbegin();
+                Branch backup;
+                backup.name = NowName(frame);
+                backup.frame = frame;
+                backup.state = state;
+                backup.inputs = EncodeLog(g_project.movie, g_project.movie.size());
+                g_project.branches.push_back(std::move(backup));
+                kept = static_cast<int>(g_project.branches.size());
+            }
+            const Branch& branch = g_project.branches[pending.branch];
+            InputLog inputs;
+            DecodeLog(branch.inputs.data(), branch.inputs.size(), inputs);  // checked when read or made
+            DropAnchorsFromLocked(FirstDifference(g_project.movie, inputs));
+            g_project.movie = std::move(inputs);
+            g_project.anchors[branch.frame] = branch.state;
+            g_project.selectedBranch = pending.branch;
+            MovieChangedLocked();
+            if (kept > 0)
+                snprintf(message, sizeof(message), "Loaded branch %d (the movie before it is kept as branch %d)",
+                         pending.branch + 1, kept);
+            else
+                snprintf(message, sizeof(message), "Loaded branch %d: it's now the movie", pending.branch + 1);
+        }
+        if (pending.kind == PendingLoad::Kind::State)
+        {
+            // Classic: the match's history is now the state's (its own
+            // inputs, or for a state without any, the movie's). Read+write:
+            // they become the movie, and it carries on from here. Read-only:
+            // PrepareStateLoad checked it's on the movie.
+            g_timeline = Prefix(pending.hasInputs ? pending.inputs : g_project.movie, matchFrame);
+            bool readOnly = g_project.readOnly;
+            JoinMovieLocked();
+            if (!readOnly)
+                snprintf(message, sizeof(message), "Recording the movie from frame %d", matchFrame);
+        }
+        else
+        {
+            g_timeline = Prefix(g_project.movie, matchFrame);
+            // Anything the tool didn't prepare (the game's own load in
+            // training mode) leaves the match off the movie.
+            g_onMovie = pending.kind != PendingLoad::Kind::None;
+        }
+    }
+    if (message[0])
+        SetMessage("%s", message);
+}
+
+void OnNewMatch()
+{
+    bool waiting, classic;
+    {
+        Lock lock;
+        g_timeline.clear();
+        g_pendingLoad = PendingLoad{};
+        g_branchArmed = g_branchActive = false;
+        waiting = !g_project.movie.empty();
+        classic = g_project.workflow == Workflow::Classic;
+        g_onMovie = !waiting;  // an empty movie records from the start
+        if (!waiting)
+            g_project.anchors.clear();
+    }
+    if (waiting)
+        SetMessage(classic ? "New match: the movie is left alone until you load one of this project's states"
+                           : "New match: go to a frame or load a branch to carry on with the movie");
+}
+
+// ----------------------------------------------------------------------------
+// Mode and the movie
+
+bool ReadOnly()
+{
+    Lock lock;
+    return g_project.readOnly;
+}
+
+void SetReadOnly(bool readOnly)
+{
+    Lock lock;
+    if (g_project.readOnly == readOnly)
+        return;
+    g_project.readOnly = readOnly;
+    g_dirty = true;
+    if (g_project.workflow == Workflow::Classic)
+    {
+        // Read+write on the movie (or the branch being played): the movie
+        // continues from the frame the match is at (its later frames are
+        // dropped).
+        if (!readOnly && g_onMovie)
+            JoinMovieLocked();
+        g_branchArmed = g_branchActive = false;
+        return;
+    }
+    // Piano roll: read+write after playing past the movie's end: what was
+    // played there joins the movie, and recording carries on from here.
+    InputLog& movie = g_project.movie;
+    if (!readOnly && g_onMovie && g_timeline.size() > movie.size())
+    {
+        movie.insert(movie.end(), g_timeline.begin() + movie.size(), g_timeline.end());
+        MovieChangedLocked();
+    }
 }
 
 int MovieFrames()
@@ -995,10 +1486,43 @@ bool MovieInput(int matchFrame, int player, uint8_t* out, size_t size, uint64_t*
     return true;
 }
 
+int PlaybackFrames()
+{
+    Lock lock;
+    return static_cast<int>((g_branchActive ? g_branch : g_project.movie).size());
+}
+
+bool PlaybackInput(int matchFrame, int player, uint8_t* out, size_t size, uint64_t* bits)
+{
+    Lock lock;
+    const InputLog& source = g_branchActive ? g_branch : g_project.movie;
+    if (matchFrame < 0 || matchFrame >= static_cast<int>(source.size()) || player < 0 || player >= kPlayers)
+        return false;
+    const PlayerInput& input = source[matchFrame].players[player];
+    size_t bytes = (input.bits + 7) / 8;
+    if (!input.bits || bytes > size)
+        return false;
+    memcpy(out, input.data, bytes);
+    *bits = input.bits;
+    return true;
+}
+
 uint64_t MovieVersion()
 {
     Lock lock;
     return g_movieVersion;
+}
+
+bool OnMovie()
+{
+    Lock lock;
+    return g_onMovie;
+}
+
+int TimelineFrame()
+{
+    Lock lock;
+    return static_cast<int>(g_timeline.size()) - 1;
 }
 
 bool EditableInput(int frame, int player, uint8_t* out, size_t size, uint64_t* bits)
@@ -1031,6 +1555,10 @@ bool EditMovie(int frame, int player, const uint8_t* bytes, uint64_t bits)
     InputLog& movie = g_project.movie;
     if (movie.empty())
         return false;
+    // Extending the movie with neutral frames: if the match played past its
+    // end, it played something else there.
+    if (frame >= static_cast<int>(movie.size()) && g_onMovie && g_timeline.size() > movie.size())
+        g_onMovie = false;
     while (static_cast<int>(movie.size()) <= frame)
     {
         FrameInput next = movie.back();
@@ -1042,139 +1570,13 @@ bool EditMovie(int frame, int player, const uint8_t* bytes, uint64_t bits)
     if (Same(movie[frame].players[player], input))
         return true;
     movie[frame].players[player] = input;
-    g_dirty = true;
-    ++g_movieVersion;
+    DropAnchorsFromLocked(frame);
+    MovieChangedLocked();
     // The match already played this frame with what was there before.
     if (g_onMovie && frame < static_cast<int>(g_timeline.size()) &&
         !Same(g_timeline[frame].players[player], input))
         g_onMovie = false;
     return true;
-}
-
-int SeekStart(int frame, int* stateFrame)
-{
-    static constexpr size_t kHeader = 5;  // see StateTree
-    Lock lock;
-    std::vector<uint8_t> movie = EncodeLog(g_project.movie, g_project.movie.size());
-    int best = -1;
-    for (size_t i = 0; i < g_project.states.size(); ++i)
-    {
-        const State& state = g_project.states[i];
-        if (state.inputs.empty() || state.frame < 0 || state.frame > frame ||
-            static_cast<size_t>(state.frame) >= g_project.movie.size())
-            continue;
-        if (best >= 0 && g_project.states[best].frame >= state.frame)
-            continue;
-        if (state.inputs.size() >= kHeader && movie.size() >= state.inputs.size() &&
-            memcmp(state.inputs.data() + kHeader, movie.data() + kHeader, state.inputs.size() - kHeader) == 0)
-            best = static_cast<int>(i);
-    }
-    if (best >= 0)
-        *stateFrame = g_project.states[best].frame;
-    return best;
-}
-
-int TimelineFrame()
-{
-    Lock lock;
-    return static_cast<int>(g_timeline.size()) - 1;
-}
-
-bool WritingMovie()
-{
-    Lock lock;
-    return WritingLocked();
-}
-
-bool OnMovie()
-{
-    Lock lock;
-    return g_onMovie;
-}
-
-bool PrepareLoad(int index, const char** error)
-{
-    Lock lock;
-    g_pendingLoad = PendingLoad{};
-    // A branch's start state plays that branch; any other load, the movie.
-    bool branch = g_branchArmed;
-    g_branchArmed = false;
-    g_branchActive = false;
-    if (index < 0)
-        index = g_project.selected;
-    if (index < 0 || index >= static_cast<int>(g_project.states.size()))
-    {
-        *error = "no save state selected";
-        return false;
-    }
-    const State& state = g_project.states[index];
-    PendingLoad pending;
-    pending.frame = state.frame;
-    pending.hasInputs = !state.inputs.empty();
-    if (pending.hasInputs && !DecodeLog(state.inputs.data(), state.inputs.size(), pending.inputs))
-    {
-        *error = "its inputs are damaged";
-        return false;
-    }
-    // Read-only plays the movie (or the branch) on from the state, so the
-    // state has to be on it: the inputs that led to it match.
-    const InputLog& source = branch ? g_branch : g_project.movie;
-    if (g_project.readOnly && pending.hasInputs)
-    {
-        size_t frames = std::min(pending.inputs.size(), source.size());
-        for (size_t f = 0; f < frames; ++f)
-            for (int p = 0; p < kPlayers; ++p)
-                if (!Same(pending.inputs[f].players[p], source[f].players[p]))
-                {
-                    *error = branch ? "it isn't on that branch"
-                                    : "it isn't on the movie's timeline (switch to read+write to load it)";
-                    return false;
-                }
-    }
-    g_branchActive = branch;
-    pending.valid = true;
-    g_pendingLoad = std::move(pending);
-    return true;
-}
-
-void OnStateLoaded(int matchFrame)
-{
-    bool readOnly;
-    {
-        Lock lock;
-        PendingLoad pending = std::move(g_pendingLoad);
-        g_pendingLoad = PendingLoad{};
-        if (matchFrame < 0)
-            return;
-        // The match's history is now the state's: its own inputs, or for a
-        // state without any (imported), the movie's.
-        g_timeline = Prefix(pending.valid && pending.hasInputs ? pending.inputs : g_project.movie, matchFrame);
-        readOnly = g_project.readOnly;
-        if (!pending.valid)
-            return;
-        // Read+write: the state's inputs become the movie, and it carries on
-        // from here. Read-only: PrepareLoad checked it's on the movie.
-        JoinMovieLocked();
-    }
-    if (!readOnly)
-        SetMessage("Recording the movie from frame %d", matchFrame);
-}
-
-void OnNewMatch()
-{
-    bool waiting;
-    {
-        Lock lock;
-        g_timeline.clear();
-        g_pendingLoad = PendingLoad{};
-        g_onMovie = false;
-        g_branchArmed = g_branchActive = false;
-        waiting = !g_project.movie.empty();
-        if (!waiting)
-            JoinMovieLocked();
-    }
-    if (waiting)
-        SetMessage("New match: the movie is left alone until you load one of this project's states");
 }
 
 void RecordInput(int matchFrame, int player, const uint8_t* bytes, uint64_t bits)
@@ -1189,10 +1591,27 @@ void RecordInput(int matchFrame, int player, const uint8_t* bytes, uint64_t bits
     Lock lock;
     size_t frame = static_cast<size_t>(matchFrame);
     Put(g_timeline, frame, player, input);
-    if (WritingLocked() && Put(g_project.movie, frame, player, input))
+    if (!g_onMovie)
+        return;
+    InputLog& movie = g_project.movie;
+    if (g_project.readOnly)
     {
-        g_dirty = true;
-        ++g_movieVersion;
+        // Played differently from what's being played back: no longer
+        // following it. (Past its end the movie is still the start of what's
+        // played, so switching to read+write there carries on recording.)
+        const InputLog& source = g_branchActive ? g_branch : movie;
+        if (frame < source.size() && !Same(source[frame].players[player], input))
+            g_onMovie = g_branchActive = false;
+        return;
+    }
+    // Recording: classic drops the frames after this one (a new timeline);
+    // the piano roll overwrites this frame and keeps them.
+    bool changed = g_project.workflow == Workflow::Classic ? PutTruncate(movie, frame, player, input)
+                                                           : Put(movie, frame, player, input);
+    if (changed)
+    {
+        DropAnchorsFromLocked(matchFrame);
+        MovieChangedLocked();
     }
 }
 

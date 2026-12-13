@@ -9,6 +9,7 @@
 
 #include "overlay.h"
 
+#define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
 #include <objbase.h>
@@ -22,6 +23,7 @@
 #include "states.h"
 #include "timeline.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <string>
@@ -57,7 +59,7 @@ struct PlayerInput
 PlayerInput g_players[kPlayers];
 
 std::atomic<bool> g_shown{ false };  // every panel (F1)
-std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Save states & file
+std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Project & branches
 std::atomic<bool> g_pianoRollOpen{ false };  // the piano roll (its button or hotkey)
 
 std::atomic<bool> g_paused{ false };
@@ -99,7 +101,7 @@ Panel g_panels[kPanelCount] = {
     { "player2", 300, 398, true },
     { "states", 300, 316, true },
     { "branches", 360, 430, false },
-    { "settings", 300, 410, true },
+    { "settings", 300, 436, true },
     { "pianoroll", 520, 560, false },
 };
 int g_order[kPanelCount] = { kPlayer1Panel, kPlayer2Panel, kStatesPanel, kBranchesPanel,
@@ -123,13 +125,17 @@ constexpr int kMinBranchesW = 260, kMinBranchesH = 220;
 constexpr int kGap = 8;      // between panels, default layout
 constexpr int kMargin = 16;  // from the game window's edge, default layout
 
+int g_timelineTicks = 0;  // Layout() calls, to repaint the busier panels less often
+// Classic: the branch tree's view, and dragging it around.
 timeline::Info g_timelineInfo;  // from the last paint: node rects, buttons, zoom
 timeline::View g_timelineView;  // fit, or zoom + pan
-int g_timelineTicks = 0;
-// Dragging the tree around.
 bool g_timelineDragging = false;
 POINT g_dragStart{};
 float g_dragPanX = 0, g_dragPanY = 0;
+// Branches panel
+int g_branchTop = 0;          // first row shown
+int g_deleteArmed = -1;       // Delete was clicked once for this branch
+ULONGLONG g_deleteArmedAt = 0;
 HWND g_game = nullptr;
 POINT g_origin{};       // the game window's client top-left, screen pixels
 float g_scale = 1.0f;   // the game window's DPI scale
@@ -153,8 +159,9 @@ Box ToggleBox(int i)
 
 // Save states & file panel
 constexpr Box kHitboxes{ 12, 50, 136, 22 };
-constexpr Box kPianoRoll{ 152, 50, 66, 22 };
+constexpr Box kPianoRoll{ 152, 50, 66, 22 };   // piano roll workflow
 constexpr Box kSettings{ 222, 50, 66, 22 };
+constexpr Box kSettingsWide{ 152, 50, 136, 22 };  // classic workflow (no piano roll)
 constexpr Box kProjectNew{ 12, 102, 66, 22 };
 constexpr Box kProjectOpen{ 82, 102, 66, 22 };
 constexpr Box kProjectSave{ 152, 102, 66, 22 };
@@ -167,7 +174,9 @@ constexpr Box kStateLoad{ 152, 198, 136, 22 };
 constexpr Box kMode{ 12, 224, 276, 22 };
 
 // Settings panel: a row per hotkey, then the reset buttons.
-constexpr int kHotkeyTop = 74, kHotkeyRow = 26;
+constexpr Box kWorkflowClassic{ 104, 50, 90, 22 };
+constexpr Box kWorkflowPianoRoll{ 198, 50, 90, 22 };
+constexpr int kHotkeyTop = 100, kHotkeyRow = 26;
 Box HotkeyBox(int i)
 {
     return { 156, kHotkeyTop + i * kHotkeyRow, 132, 22 };
@@ -619,6 +628,7 @@ void PaintPanel(HWND window, const char* title, const char* right, COLORREF righ
 
 void Layout();
 void TogglePianoRollPanel();
+bool Classic();  // the open project's workflow
 
 bool CommonMessage(HWND window, UINT message, WPARAM, LPARAM lParam, LRESULT* result)
 {
@@ -868,7 +878,7 @@ LRESULT CALLBACK InputProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
 }
 
 // --------------------------------------------------------------------------
-// Save states & file panel: the project, its save states, the movie mode.
+// Project & branches panel: the project, its branches, the movie mode.
 // --------------------------------------------------------------------------
 
 // "New (Num7)", or just "New" when the action has no key.
@@ -887,13 +897,19 @@ void WithKey(char* out, size_t size, const char* text, hotkeys::Action action)
 
 void PaintStates(HWND window)
 {
-    PaintPanel(window, "Save states & file", nullptr, kDim, [&](HDC dc) {
+    bool classic = Classic();
+    PaintPanel(window, classic ? "Project & save states" : "Project & branches", nullptr, kDim, [&](HDC dc) {
         // Training mode's "Show hitboxes", in any local match.
         int hitboxes = display::Hitboxes();
         Button(dc, kHitboxes, hitboxes < 0 ? "Hitboxes (no match)" : hitboxes ? "Hitboxes: on" : "Hitboxes: off",
                hitboxes == 1);
-        Button(dc, kPianoRoll, "Piano roll", g_pianoRollOpen);
-        Button(dc, kSettings, "Settings", g_settingsOpen);
+        if (classic)
+            Button(dc, kSettingsWide, "Settings", g_settingsOpen);
+        else
+        {
+            Button(dc, kPianoRoll, "Piano roll", g_pianoRollOpen);
+            Button(dc, kSettings, "Settings", g_settingsOpen);
+        }
 
         // Project
         char project[200];
@@ -910,24 +926,27 @@ void PaintStates(HWND window)
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Save states (the project's)
-        Text(dc, "Save states", { S(12), S(150), S(288), S(170) }, kText);
+        Text(dc, classic ? "Save states" : "Branches", { S(12), S(150), S(288), S(170) }, kText);
         Button(dc, kStatePrevious, "<");
         Button(dc, kStateNext, ">");
         char label[96];
-        WithKey(label, sizeof(label), "New", hotkeys::kSaveState);
+        WithKey(label, sizeof(label), classic ? "New" : "New branch", hotkeys::kSaveState);
         Button(dc, kStateSave, label);
         WithKey(label, sizeof(label), "Load", hotkeys::kLoadState);
         Button(dc, kStateLoad, label);
         char stateLabel[128];
         if (!states::Label(states::Selected(), stateLabel, sizeof(stateLabel)))
-            strcpy_s(stateLabel, "No save states yet");
+            strcpy_s(stateLabel, classic ? "No save states yet" : "No branches yet");
         RECT labelRect = R(kStateLabel);
         Frame(dc, labelRect, kBorder);
         Text(dc, stateLabel, labelRect, kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         // Movie mode: read-only plays the movie from a loaded state; read+write
         // records it.
         bool readOnly = project::ReadOnly();
-        WithKey(label, sizeof(label), readOnly ? "Read-only: loading plays the movie" : "Read+write: loading re-records",
+        WithKey(label, sizeof(label),
+                classic    ? (readOnly ? "Read-only: loading plays the movie" : "Read+write: loading re-records")
+                : readOnly ? "Read-only: plays the movie"
+                           : "Read+write: records into the movie",
                 hotkeys::kToggleMode);
         Button(dc, kMode, label, readOnly);
 
@@ -976,12 +995,12 @@ std::vector<std::wstring> AskOpenPaths()
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_panels[kStatesPanel].window;
-    ofn.lpstrFilter = L"TAS project (*.r2m)\0*.r2m\0Save states to add to this project (*.r2state)\0*.r2state\0";
+    ofn.lpstrFilter = L"TAS project (*.r2m)\0*.r2m\0";
     ofn.lpstrFile = buffer.data();
     ofn.nMaxFile = static_cast<DWORD>(buffer.size());
     ofn.lpstrInitialDir = folder.c_str();
     ofn.lpstrTitle = L"Open TAS project";
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_ALLOWMULTISELECT;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     std::vector<std::wstring> paths;
     if (!GetOpenFileNameW(&ofn))
         return paths;
@@ -1006,8 +1025,6 @@ void OpenFromDialog()
     std::vector<std::wstring> paths = AskOpenPaths();
     if (paths.size() == 1 && EndsWith(paths[0], L".r2m"))
         project::Open(paths[0]);
-    else if (!paths.empty())
-        project::ImportStates(paths);
 }
 
 LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1026,9 +1043,9 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
         if (kHitboxes.Contains(lx, ly))
             display::SetHitboxes(display::Hitboxes() != 1);
-        else if (kPianoRoll.Contains(lx, ly))
+        else if (!Classic() && kPianoRoll.Contains(lx, ly))
             TogglePianoRollPanel();
-        else if (kSettings.Contains(lx, ly))
+        else if (Classic() ? kSettingsWide.Contains(lx, ly) : kSettings.Contains(lx, ly))
         {
             g_settingsOpen = !g_settingsOpen;
             if (!g_settingsOpen)
@@ -1160,8 +1177,13 @@ LRESULT CALLBACK PianoRollProc(HWND window, UINT message, WPARAM wParam, LPARAM 
 void PaintSettings(HWND window)
 {
     PaintPanel(window, "Settings", nullptr, kDim, [&](HDC dc) {
-        Text(dc, "Hotkeys", { S(12), S(50), S(150), S(70) }, kText);
-        Text(dc, "click to change", { S(156), S(50), S(288), S(70) }, kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        // The project's workflow.
+        bool classic = Classic();
+        Text(dc, "Workflow", { S(12), S(50), S(100), S(72) }, kText);
+        Button(dc, kWorkflowClassic, "Classic", classic);
+        Button(dc, kWorkflowPianoRoll, "Piano roll", !classic);
+        Text(dc, "Hotkeys", { S(12), S(76), S(150), S(96) }, kText);
+        Text(dc, "click to change", { S(156), S(76), S(288), S(96) }, kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         int capturing = hotkeys::Capturing();
         for (int i = 0; i < hotkeys::kActionCount; ++i)
         {
@@ -1223,7 +1245,11 @@ LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM l
         }
         if (!handled && !right)
         {
-            if (kResetHotkeys.Contains(lx, ly))
+            if (kWorkflowClassic.Contains(lx, ly))
+                project::SetWorkflow(project::Workflow::Classic);
+            else if (kWorkflowPianoRoll.Contains(lx, ly))
+                project::SetWorkflow(project::Workflow::PianoRoll);
+            else if (kResetHotkeys.Contains(lx, ly))
                 hotkeys::ResetDefaults();
             else if (kResetLayout.Contains(lx, ly))
                 ResetLayout();
@@ -1300,7 +1326,7 @@ void Layout()
         const Panel& panel = g_panels[id];
         if (!panel.window)
             continue;
-        if ((id == kSettingsPanel && !g_settingsOpen) || (id == kPianoRollPanel && !g_pianoRollOpen))
+        if ((id == kSettingsPanel && !g_settingsOpen) || (id == kPianoRollPanel && (!g_pianoRollOpen || Classic())))
         {
             if (IsWindowVisible(panel.window))
                 ShowWindow(panel.window, SW_HIDE);
@@ -1314,7 +1340,8 @@ void Layout()
 }
 
 // --------------------------------------------------------------------------
-// Branches panel: the project's states as a tree (timeline.cpp draws it).
+// Branches panel, classic workflow: the save states as a tree (timeline.cpp
+// draws it).
 // --------------------------------------------------------------------------
 
 void PaintTimeline(HWND window)
@@ -1345,7 +1372,7 @@ void PaintTimeline(HWND window)
     if (panel.collapsed)
         Fill(dc, { 0, 0, width, height }, kBackground);
     else
-        timeline::Paint(dc, width, height, g_scale, nodes, project::Selected(), g_timelineView, &g_timelineInfo);
+        timeline::Paint(dc, width, height, g_scale, nodes, project::SelectedState(), g_timelineView, &g_timelineInfo);
     char counts[64];
     snprintf(counts, sizeof(counts), "%d state%s, %d branch%s", static_cast<int>(nodes.size()),
              nodes.size() == 1 ? "" : "s", branches, branches == 1 ? "" : "es");
@@ -1429,7 +1456,7 @@ LRESULT CALLBACK TimelineProc(HWND window, UINT message, WPARAM wParam, LPARAM l
             else if (PtInRect(&g_timelineInfo.fit, point))
                 g_timelineView.fit = true;
             else if (int index = TimelineHit(point); index >= 0)
-                project::Select(index);
+                project::SelectState(index);
             else if (PtInRect(&g_timelineInfo.area, point))
                 message = WM_RBUTTONDOWN;  // empty space: drag
             if (message == WM_LBUTTONDOWN)
@@ -1482,7 +1509,7 @@ LRESULT CALLBACK TimelineProc(HWND window, UINT message, WPARAM wParam, LPARAM l
         int index = TimelineHit(point);
         if (index >= 0)
         {
-            project::Select(index);  // select and load
+            project::SelectState(index);  // select and load
             states::RequestLoad(index);
         }
         else if (PtInRect(&g_timelineInfo.area, point))
@@ -1504,6 +1531,166 @@ LRESULT CALLBACK TimelineProc(HWND window, UINT message, WPARAM wParam, LPARAM l
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// Branches panel, piano roll workflow: the saved branches, newest last.
+// Click to select, double-click to load (it becomes the movie).
+// --------------------------------------------------------------------------
+
+bool Classic()
+{
+    return project::GetWorkflow() == project::Workflow::Classic;
+}
+
+constexpr Box kBranchNew{ 12, 30, 150, 22 };
+constexpr Box kBranchLoad{ 166, 30, 90, 22 };
+constexpr Box kBranchDelete{ 260, 30, 88, 22 };
+constexpr int kBranchListY = 58, kBranchRowH = 22, kBranchFooterH = 40;
+constexpr ULONGLONG kDeleteConfirmMs = 3000;
+
+int BranchRows(int height)
+{
+    return std::max(1, (static_cast<int>(height / g_unit) - kBranchListY - kBranchFooterH) / kBranchRowH);
+}
+
+void PaintBranches(HWND window)
+{
+    Panel& panel = PanelOf(window);
+    g_unit = Unit(panel);
+    PAINTSTRUCT ps;
+    HDC screen = BeginPaint(window, &ps);
+    RECT client;
+    GetClientRect(window, &client);
+    int width = client.right, height = client.bottom;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HFONT font = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                             L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    Fill(dc, { 0, 0, width, height }, kBackground);
+
+    std::vector<project::BranchInfo> branches = project::Branches();
+    int count = static_cast<int>(branches.size());
+    int selected = project::SelectedBranch();
+    if (!panel.collapsed)
+    {
+        char label[64];
+        WithKey(label, sizeof(label), "New branch", hotkeys::kSaveState);
+        Button(dc, kBranchNew, label);
+        WithKey(label, sizeof(label), "Load", hotkeys::kLoadState);
+        Button(dc, kBranchLoad, label);
+        bool armed = g_deleteArmed >= 0 && GetTickCount64() - g_deleteArmedAt < kDeleteConfirmMs;
+        Button(dc, kBranchDelete, armed ? "Sure?" : "Delete", armed);
+
+        int rows = BranchRows(height);
+        g_branchTop = std::clamp(g_branchTop, 0, std::max(0, count - rows));
+        int right = static_cast<int>(width / g_unit) - 12;
+        if (count == 0)
+            Text(dc, "No branches yet. New branch keeps the movie as it is now, with a save state at the current "
+                     "frame, so you can come back to it.",
+                 { S(12), S(kBranchListY), S(right), S(kBranchListY + 80) }, kDim, DT_LEFT | DT_WORDBREAK);
+        for (int row = 0; row < rows && g_branchTop + row < count; ++row)
+        {
+            int index = g_branchTop + row;
+            int y = kBranchListY + row * kBranchRowH;
+            RECT r{ S(12), S(y), S(right), S(y + kBranchRowH - 2) };
+            bool isSelected = index == selected;
+            Fill(dc, r, isSelected ? kAccent : (row % 2 ? kControl : RGB(36, 36, 44)));
+            char text[160];
+            if (!project::BranchLabel(index, text, sizeof(text)))
+                continue;
+            char length[48];
+            snprintf(length, sizeof(length), "%d frames", branches[index].length);
+            COLORREF color = isSelected ? kOnAccent : kText;
+            RECT textRect = r;
+            textRect.left += S(8);
+            textRect.right -= S(8);
+            Text(dc, text, textRect, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            Text(dc, length, textRect, isSelected ? kOnAccent : kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+        int footer = static_cast<int>(height / g_unit) - kBranchFooterH + 4;
+        Text(dc, "Double-click to load one: it becomes the movie.", { S(12), S(footer), S(right), S(footer + 18) },
+             kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        char anchors[96];
+        snprintf(anchors, sizeof(anchors), "%d automatic save states on the movie", project::AnchorCount());
+        Text(dc, anchors, { S(12), S(footer + 18), S(right), S(footer + 36) }, kDim,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    char counts[64];
+    snprintf(counts, sizeof(counts), "%d branch%s", count, count == 1 ? "" : "es");
+    DrawChrome(dc, width, height, panel, "Branches", counts, kDim);
+
+    BitBlt(screen, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    EndPaint(window, &ps);
+}
+
+LRESULT CALLBACK BranchesProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (Classic())
+        return TimelineProc(window, message, wParam, lParam);
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    int lx = static_cast<int>(static_cast<short>(LOWORD(lParam)) / g_unit);
+    int ly = static_cast<int>(static_cast<short>(HIWORD(lParam)) / g_unit);
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintBranches(window);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    {
+        RECT client;
+        GetClientRect(window, &client);
+        bool armed = g_deleteArmed >= 0 && GetTickCount64() - g_deleteArmedAt < kDeleteConfirmMs;
+        if (kBranchNew.Contains(lx, ly))
+            states::RequestSave();
+        else if (kBranchLoad.Contains(lx, ly))
+            states::RequestLoad(-1);
+        else if (kBranchDelete.Contains(lx, ly))
+        {
+            int selected = project::SelectedBranch();
+            if (armed && g_deleteArmed == selected)
+            {
+                project::DeleteBranch(selected);
+                g_deleteArmed = -1;
+            }
+            else if (selected >= 0)
+            {
+                g_deleteArmed = selected;
+                g_deleteArmedAt = GetTickCount64();
+            }
+        }
+        else if (ly >= kBranchListY && lx >= 12)
+        {
+            int index = g_branchTop + (ly - kBranchListY) / kBranchRowH;
+            if ((ly - kBranchListY) / kBranchRowH < BranchRows(client.bottom) && index < project::BranchCount())
+            {
+                project::SelectBranch(index);
+                if (message == WM_LBUTTONDBLCLK)
+                    states::RequestLoad(index);
+            }
+        }
+        InvalidateAll();
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        g_branchTop -= GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA * 3;
+        if (g_branchTop < 0)
+            g_branchTop = 0;
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
 }
@@ -1546,15 +1733,15 @@ DWORD WINAPI WindowThread(LPVOID)
     LoadLayout();
     RegisterPanelClass(L"Rivals2TasInput", InputProc);
     RegisterPanelClass(L"Rivals2TasStates", StatesProc);
-    RegisterPanelClass(L"Rivals2TasTimeline", TimelineProc);
+    RegisterPanelClass(L"Rivals2TasBranches", BranchesProc);
     RegisterPanelClass(L"Rivals2TasSettings", SettingsProc);
     RegisterPanelClass(L"Rivals2TasPianoRoll", PianoRollProc);
 
     if (!CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 1", kPlayer1Panel))
         return 1;
     CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 2", kPlayer2Panel);
-    CreatePanel(L"Rivals2TasStates", L"Rivals 2 TAS - Save states & file", kStatesPanel);
-    CreatePanel(L"Rivals2TasTimeline", L"Rivals 2 TAS - Branches", kBranchesPanel);
+    CreatePanel(L"Rivals2TasStates", L"Rivals 2 TAS - Project & branches", kStatesPanel);
+    CreatePanel(L"Rivals2TasBranches", L"Rivals 2 TAS - Branches", kBranchesPanel);
     CreatePanel(L"Rivals2TasSettings", L"Rivals 2 TAS - Settings", kSettingsPanel);
     CreatePanel(L"Rivals2TasPianoRoll", L"Rivals 2 TAS - Piano roll", kPianoRollPanel);
     SetTimer(g_panels[kPlayer1Panel].window, 1, 50, nullptr);  // Layout()

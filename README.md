@@ -20,13 +20,14 @@
   <a href="#your-first-tas">Your first TAS</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#the-overlay">The overlay</a> ·
+  <a href="#workflows">Workflows</a> ·
   <a href="#piano-roll">Piano roll</a> ·
   <a href="#projects">Projects</a> ·
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
 <p align="center">
-  <img src="docs/overlay.png" alt="The overlay: Player 1, Player 2, Save states &amp; file, and Branches panels" width="100%">
+  <img src="docs/overlay.png" alt="The overlay: Player 1, Project &amp; branches, Branches and the piano roll" width="100%">
 </p>
 
 > [!IMPORTANT]
@@ -42,13 +43,14 @@
 | --- | --- |
 | ⏯️ **Frame advance** | Uses the game's own smooth single-frame advance. One key press, one frame. |
 | 🎮 **Input panels for both players** | Both sticks, every button, and hard-direction flicks. The right stick follows your own right-stick setting (aerials while drifting, and so on). |
-| 💾 **Instant save states** | Save and load immediately, even while paused. Kept in your project, so they last between sessions. |
+| 🔀 **Two workflows** | **Classic** re-recording with save states that branch on their own, or a **piano roll** like BizHawk's TAStudio. Same movie, switch any time. |
+| 🎹 **Piano roll** | Every frame's inputs as a grid: flip buttons, paint them over many frames, set sticks, and jump to any frame to see the result. |
+| 💾 **Instant save states** | Even while paused. The piano roll also makes one every 10 frames on its own, so going to any frame only replays a few. |
+| 🌳 **Branches** | Classic: every save state lands in a zoomable tree. Piano roll: save the movie as a branch whenever you like. |
 | 🎞️ **Movies, the Dolphin/BizHawk way** | Record in read+write, watch in read-only, take over at any frame. |
-| 🌳 **Branches view** | Every save state as a zoomable tree. Try another route without ever losing the old one. |
-| 📦 **Projects (`.r2m`)** | One file per TAS (movie, states and mode) that saves itself. |
+| 📦 **Projects (`.r2m`)** | One file per TAS that saves itself. |
 | 🟧 **Hitboxes in any local match** | Training mode's "Show hitboxes", in versus too. |
 | 🪟 **ImGui-style panels** | Move, collapse and resize them; your layout is remembered. |
-| 🎹 **Piano roll** | Every frame's inputs as a grid: flip buttons, paint them over many frames, set sticks, and jump to any frame to see the result. |
 | ⚙️ **Your own hotkeys** | Rebind every action (with Ctrl/Shift/Alt combos) in the Settings panel. |
 | 🖥️ **Command-line controller** | Script steps, loads and playback from `tools\tas.cmd`. |
 
@@ -114,25 +116,31 @@ and loads the tool into every launch.
 
 ## 🏁 Your first TAS
 
-1. Start a match, press **Num9** to pause, and **F1** to show the panels.
-2. Press **Num7** to save a state at the start. Saving and loading happen
-   instantly, even while paused.
-3. In the **Player 1** panel, drag the stick pad and click the buttons you
-   want held on the next frame, then press **Num9** to advance one frame.
-   Repeat. Player 2 works the same way in their panel.
-4. **Made a mistake?** Press **Num8** to load the selected state and play it
-   again. In read+write mode (the default), what you play from there
-   replaces the movie after that point.
-5. **Save more states as you go** (**Num7**). Each one remembers the inputs
-   that led to it, so going back and trying something else never loses the
-   later one: it shows up as a new branch in the **Branches** panel.
-6. **Watch the result:** switch to **read-only** (**Num4**) and load the
-   first state (double-click it in the Branches panel). The movie plays back
-   from there, and **Num9** still steps it frame by frame.
+New projects start in the **piano roll** workflow; switch in **Settings**
+for [classic](#classic) re-recording.
+
+1. With a new project (**New** in the Project & branches panel), start a
+   local match. Press **Num9** to pause, **F1** to show the panels and
+   **F2** for the piano roll. The movie records from the start of the
+   match.
+2. **Rough it out:** in the **Player 1** panel, set the stick and buttons
+   for the next frame and press **Num9** to advance a frame. Or hide the
+   panels (**F1**), press **Num6** and just play. Everything goes into the
+   movie, and the tool keeps a save state every 10 frames as you go (the
+   green marks in the piano roll).
+3. **Refine it in the piano roll:** flip buttons, paint them over frames,
+   set sticks. Then **double-click a frame number** to go there: the tool
+   loads the save state just before it and replays your edits up to it.
+4. **Keep the good ones:** press **Num7** to save the movie as a branch.
+   Try something different, and **Num8** (or a double-click in the
+   Branches panel) brings the branch back.
+5. **Watch it:** switch to **read-only** (**Num4**), double-click frame 0
+   and press **Num6**. The movie plays; **Num9** still steps it frame by
+   frame.
 
 > [!TIP]
-> Save a state before every tricky input. Loading one is instant, so
-> retrying costs nothing.
+> Going to a frame is quick because there's always a save state close by.
+> Use it freely: it's how you check every edit.
 
 <a id="controls"></a>
 
@@ -145,12 +153,12 @@ them can be changed in [Settings](#settings).
 | :---: | --- |
 | <kbd>Num9</kbd> | Pause; once paused, advance one frame per press |
 | <kbd>Num6</kbd> | Resume |
-| <kbd>Num7</kbd> | Save a new state |
-| <kbd>Num8</kbd> | Load the selected state |
-| <kbd>Num1</kbd> / <kbd>Num3</kbd> | Select the previous / next state |
+| <kbd>Num7</kbd> | Classic: save a new state. Piano roll: save the movie as a new branch |
+| <kbd>Num8</kbd> | Load the selected state / branch |
+| <kbd>Num1</kbd> / <kbd>Num3</kbd> | Select the previous / next state or branch |
 | <kbd>Num4</kbd> | Switch between read-only and read+write |
 | <kbd>F1</kbd> | Show/hide the overlay (all panels) |
-| <kbd>F2</kbd> | Show/hide the piano roll |
+| <kbd>F2</kbd> | Show/hide the piano roll (piano roll workflow) |
 | *(none)* | Hitboxes on/off |
 
 <a id="the-overlay"></a>
@@ -167,7 +175,7 @@ hotkeys keep working.
       <img src="docs/player.png" alt="The Player 1 panel">
     </td>
     <td width="50%" valign="top">
-      <img src="docs/states.png" alt="The Save states &amp; file panel">
+      <img src="docs/states.png" alt="The Project &amp; branches panel">
     </td>
   </tr>
   <tr>
@@ -179,11 +187,11 @@ hotkeys keep working.
       controller's input is shown underneath.
     </td>
     <td valign="top">
-      <b>Save states &amp; file</b><br>
-      <b>Hitboxes</b> on/off, <b>Piano roll</b>, <b>Settings</b>, the project (New, Open,
-      Save, Save as), the save states (<code>&lt;</code> <code>&gt;</code> to
-      pick, New, Load), the read-only/read+write switch, and status
-      messages.
+      <b>Project &amp; branches</b> (classic: <b>Project &amp; save states</b>)<br>
+      <b>Hitboxes</b> on/off, <b>Piano roll</b>, <b>Settings</b>, the
+      project (New, Open, Save, Save as), the branches or save states
+      (<code>&lt;</code> <code>&gt;</code> to pick, New, Load), the
+      read-only/read+write switch, and status messages.
     </td>
   </tr>
 </table>
@@ -208,9 +216,9 @@ hotkeys keep working.
 - **Drag the title bar** to move a panel.
 - **Click the arrow** (or double-click the title) to collapse it to just its
   title bar.
-- **Drag the bottom-right corner** to resize it. The player and save-state
-  panels zoom with their size; the Branches panel gets more room for the
-  tree.
+- **Drag the bottom-right corner** to resize it. The player and project
+  panels zoom with their size; the piano roll and the Branches panel get
+  more room.
 - Clicking a panel brings it to the front.
 
 Panel positions are remembered between sessions, relative to the game
@@ -224,10 +232,11 @@ window. **Reset layout** (in Settings) puts them back to the default.
   <img src="docs/pianoroll.png" alt="The piano roll: one row per frame, a column per button, the sticks, and the stick pads for the selected frames" width="520">
 </p>
 
-The movie as a grid, the way NES TAS tools show it: one row per frame, a
+*Piano roll workflow only.* The movie as a grid, the way NES TAS tools show
+it: one row per frame, a
 column per button (Jump, Attack, Special, Strong, Shield, Parry, Grab,
 Taunt 1, Taunt 2, Flick) and each frame's left and right stick. Open it
-with **Piano roll** in the Save states & file panel or <kbd>F2</kbd>.
+with **Piano roll** in the Project & branches panel or <kbd>F2</kbd>.
 **P1** / **P2** switches between the players.
 
 - **Flip a button:** click its cell. **Paint:** keep the button held and
@@ -236,15 +245,14 @@ with **Piano roll** in the Save states & file panel or <kbd>F2</kbd>.
   then drag the left or right pad under the grid to set those frames'
   stick. Right-click a pad, or a stick cell, to center it.
 - **Go to a frame:** double-click its number (or select it and click
-  **Go to**). The tool pauses, loads the nearest save state before that
-  frame and replays the movie up to it, so you land on that frame and see
-  exactly what your edits do. It replays at normal speed, so a save state
-  close before the frame makes it quicker.
+  **Go to**). The tool pauses, loads the automatic save state just before
+  that frame and replays the few frames up to it, so you land on that frame
+  and see exactly what your edits do.
 - **Past the end:** the rows after the movie are empty; editing one makes
   the movie longer (the new frames start with nothing pressed).
-- The **orange row** is the frame the game is on; **orange dots** mark
-  save states on the movie (grey: states on another branch). **Follow**
-  keeps the current frame in view.
+- The **orange row** is the frame the game is on. **Green marks** are
+  automatic save states and **orange dots** are branches. **Follow** keeps
+  the current frame in view.
 
 > [!TIP]
 > Editing switches to **read-only** if you were recording, so the game
@@ -261,9 +269,11 @@ with **Piano roll** in the Save states & file panel or <kbd>F2</kbd>.
 
 <img src="docs/settings.png" alt="The Settings panel, waiting for a new key" align="right" width="300">
 
-Click **Settings** in the Save states & file panel to open it (click again
+Click **Settings** in the Project & branches panel to open it (click again
 to close it).
 
+- **Workflow:** **Classic** or **Piano roll** for the open project (see
+  [Workflows](#workflows)).
 - **Change a hotkey:** click its key, then press the new one. Hold Ctrl,
   Shift or Alt with it for a combo, like <kbd>Ctrl</kbd>+<kbd>F5</kbd>.
   **Esc** cancels.
@@ -279,77 +289,103 @@ is focused.
 
 <br clear="right">
 
+<a id="workflows"></a>
+
+## 🔀 Workflows
+
+Each project uses one of two workflows. They work on **the same movie** but
+never see each other's save states, so you can switch (**Settings** >
+**Workflow**) without either one getting in the other's way.
+
+| | Classic | Piano roll |
+| --- | --- | --- |
+| **The idea** | Re-recording, as in Dolphin or FCEUX: save states and frame advance | Editing the movie as a grid, as in BizHawk's TAStudio |
+| **Num7** | A save state; the tree of branches builds itself | A branch, saved on purpose |
+| **Num8** | Load a state: in read+write the movie is cut there and re-recorded | Load a branch: it becomes the whole movie |
+| **Recording** | Drops the movie's later frames as it goes | Overwrites the frame and keeps the ones after it |
+| **Branches panel** | A tree of every save state | A list of saved branches |
+| **Piano roll** | Not available | Yes (**F2**), with automatic save states every 10 frames |
+
+- **New projects** start in the piano roll workflow. **Projects from
+  earlier versions** open as classic, exactly as they were.
+- Each workflow's states only match the movie while it hasn't been
+  changed elsewhere: after switching, the other workflow's states from
+  before an edit still load, later ones show as off the movie.
+
+<a id="classic"></a>
+
+### 🎞️ Classic: save states and the branch tree
+
+<img src="docs/timeline.png" alt="The Branches panel in the classic workflow: save states as a tree" align="right" width="360">
+
+- **Every save state keeps a copy of the inputs that led to it**, so the
+  states form a tree on their own: each one hangs under the state it was
+  played from, with the frames between them on the line.
+- **Read+write** (recording): loading a state makes its inputs the movie,
+  and what you play from there is recorded onto it. The movie's later
+  frames are dropped, but other save states keep theirs: load a later
+  state again and its whole timeline comes back.
+- **Read-only** (watching): loading a state plays the movie from that
+  state's frame. A state from a different timeline than the movie is
+  refused: switch to read+write to load it. Switching to read+write during
+  playback takes over at the current frame.
+- **In the tree:** orange outline = on the movie, filled = selected.
+  **Click** to select, **double-click** to load, **right-click** to **play
+  the branch to that state** (read-only, from an earlier state on it,
+  without touching the movie). Zoom with the wheel or **−** / **+**, drag
+  to pan, **Fit** to see it all.
+
+<br clear="right">
+
+### 🎹 Piano roll: automatic save states and branches
+
+<img src="docs/branches.png" alt="The Branches panel in the piano roll workflow: a list of saved branches" align="right" width="360">
+
+- **The match follows the movie** once you go to a frame or load a branch
+  (or from the start, with an empty movie). While it does, the tool makes
+  an automatic save state every 10 frames.
+- **Read+write** (recording): what's played is written into the movie at
+  the frame the match is on; the frames after it stay. **Read-only**
+  (playing): the movie drives every player's input; past its end you have
+  control, and read+write there keeps recording onto the end.
+- **Editing or re-recording frame F** drops the automatic save states from
+  F on; they're remade as the movie plays again.
+- **Branches** are saved on purpose: **New branch** (**Num7**) keeps the
+  whole movie plus a save state at the current frame. **Load** (**Num8**,
+  or a double-click in the list) makes it the movie and jumps to its frame.
+  If the movie has changes that aren't in any branch, loading another keeps
+  them as a new branch first. **Delete**, then **Sure?**, removes one.
+
+<br clear="right">
+
 <a id="projects"></a>
 
 ## 📦 Projects (`.r2m`)
 
-A project file holds one TAS: its movie, its save states and the mode. Only
-the open project's states are listed, so each TAS keeps its own.
+A project file holds one TAS: its movie, its workflow, its save states or
+branches, and the mode.
 
-- Use **New**, **Open**, **Save** and **Save as** in the Save states & file
+- Use **New**, **Open**, **Save** and **Save as** in the Project & branches
   panel.
-- **Projects save themselves:** save states right away, the movie every 5
-  seconds, and before switching projects.
+- **Projects save themselves:** save states and branches right away,
+  everything else every 5 seconds, and before switching projects. In the
+  piano roll workflow about one automatic save state a second goes in the
+  file; the rest are remade as the movie plays.
 - The last project reopens next time. The first one is
   `Documents\Rivals 2 TAS\Untitled.r2m`.
 - Opening a project also writes `<name>.r2m.bak`, a copy as it was when
   opened.
-- Older loose save states (`.r2state` files in
-  `%LOCALAPPDATA%\Rivals2TAS\states\`) can be added to a project: click
-  **Open** and choose "Save states" as the file type.
 
 > [!NOTE]
 > Save states only load in the same game version and match setup they were
-> made in, and only **during a match**: saving and loading are refused on
-> the menus, in character and stage select, while the match is loading,
-> and on the results screen.
-
-### 🎞️ Movie and modes
-
-- **The movie** is every player's input on every frame.
-- **Every save state keeps a copy of the inputs that led to it.**
-- **Read+write** (recording, the default): loading a state makes its inputs
-  the movie, and what you play from there is recorded onto it. The movie's
-  later frames are dropped, but other save states keep theirs: load a later
-  state again and its whole timeline comes back.
-- **Read-only** (watching): loading a state plays the movie from that
-  state's frame and changes nothing. Every player's input comes from the
-  movie until it ends; then you have control, still not recording. A state
-  from a different timeline than the movie is refused: switch to read+write
-  to load it.
-- **Switching to read+write during playback** takes over at the current
-  frame: the movie is re-recorded from there.
-- Frame advance works in both modes.
+> made in, and only **during a match**: they're refused on the menus, in
+> character and stage select, while the match is loading, and on the
+> results screen.
 
 > [!TIP]
-> **Starting a new match leaves the movie alone** until you load one of the
-> project's states, so it can't be overwritten by accident. An empty project
-> records from the start.
-
-### 🌳 Branches
-
-<img src="docs/timeline.png" alt="The Branches panel" align="right" width="360">
-
-The Branches panel shows the project's save states as a tree. Each state
-hangs under the state it was played from, with the number of frames between
-them on the line. The tree is worked out from the inputs each state keeps,
-so nothing extra is saved.
-
-- **Orange outline:** on the movie (what read-only plays).
-- **Filled orange:** the selected state.
-- **Click** a state to select it; **double-click** to load it.
-- **Right-click** a state to **play the branch to it.** The tool switches to
-  read-only, loads an earlier state on that branch (the selected one if it's
-  on the way, else the branch's first state) and plays that branch's inputs
-  up to the state you clicked. The movie isn't touched. Switching to
-  read+write partway through takes over there, and the movie becomes that
-  branch.
-- **Zoom** with the mouse wheel (around the cursor) or the **−** / **+**
-  buttons. **Pan** by dragging empty space. **Fit** (or double-click empty
-  space) shows the whole tree again.
-- Separate matches (and imported states) start their own trees.
-
-<br clear="right">
+> **Starting a new match leaves the movie alone** until you load a state or
+> branch (or go to a frame), so it can't be overwritten by accident. An
+> empty project records from the start.
 
 <a id="command-line-controller"></a>
 
@@ -370,12 +406,14 @@ tools\tas.cmd step 10
 | --- | --- |
 | `pause`, `resume` | Pause or resume |
 | `step [n]` | Advance n frames (default 1) |
-| `save` | Save a new state |
-| `load [n]` | Load state n (1-based), or the selected one |
-| `states` | List the project's states |
+| `save` | A new save state (classic) / branch (piano roll) |
+| `load [n]` | Load state / branch n (1-based), or the selected one |
+| `states`, `branches` | List them |
 | `mode [ro\|rw]` | Show or set read-only / read+write |
-| `play` | Read-only, then load the selected state |
-| `branch <n>` | Play the branch to state n |
+| `workflow [classic\|pianoroll]` | Show or set the project's workflow |
+| `goto <frame>` | Piano roll: go to a movie frame (load the save state before it, replay to it) |
+| `play` | Classic: read-only, then load the selected state |
+| `branch <n>` | Classic: play the branch to state n |
 | `project` | Show the open project |
 | `project save` / `new <path>` / `open <path>` / `saveas <path>` | Manage projects |
 | `status` | Paused or running, frame, which frame advance is in use |
@@ -403,7 +441,6 @@ launch. `Rivals2TAS.exe` already does this, so you only need it on its own.
 | Log | `%LOCALAPPDATA%\Rivals2TAS\proxy.log` |
 | Panel layout | `%LOCALAPPDATA%\Rivals2TAS\overlay.ini` |
 | Hotkeys | `%LOCALAPPDATA%\Rivals2TAS\hotkeys.ini` |
-| Older loose save states | `%LOCALAPPDATA%\Rivals2TAS\states\` |
 
 <a id="troubleshooting"></a>
 
@@ -465,10 +502,18 @@ is going (a fraction of a second after it starts), then try again.
 </details>
 
 <details>
-<summary><b>"Can't load it" in read-only</b></summary>
+<summary><b>"Can't load it" in read-only (classic)</b></summary>
 
 That state is on a different timeline than the movie. Switch to read+write
 (Num4) to load it.
+</details>
+
+<details>
+<summary><b>"Can't go to frame N: no save state at or before it yet"</b></summary>
+
+Automatic save states only exist where the match has followed the movie.
+Go to an earlier frame (or load a branch before it) and play or step
+forward to make them, then try again.
 </details>
 
 <details>
@@ -488,11 +533,12 @@ That's the online block. Restart the game without the tool to play online.
 - [x] Hooks into the netcode, plus the online block
 - [x] Pause, frame advance, input recording and playback
 - [x] Save states
-- [x] Projects, branches, re-recording and input panels
+- [x] Projects, re-recording and input panels
 - [x] Hitboxes in any local match
 - [x] Customizable hotkeys
 - [x] Piano roll: edit every frame's inputs and go to any frame
-- [ ] Piano roll: automatic save states while playing, for near-instant seeking
+- [x] Piano roll workflow: automatic save states every 10 frames, branches saved on purpose
+- [x] Classic workflow kept alongside it
 - [ ] Fast-forward while seeking
 - [ ] Mark frames where a replay stopped matching (desync detection)
 
@@ -506,7 +552,7 @@ the game's own save/load-state messages, and refuse online connections.
 
 | Folder | Contents |
 | --- | --- |
-| `proxy\` | The tool itself (hooks, overlay, save states, projects, playback, branches view) |
+| `proxy\` | The tool itself (hooks, overlay, piano roll, branch tree, save states, projects, playback) |
 | `loader\` | `Rivals2TAS.exe` (loads the tool) and `Rivals2Offline.exe` (online block only) |
 | `tools\` | `tas.cmd` / `tas.py` (the controller), the screenshot renderer, and reverse-engineering scripts |
 | `docs\` | Research notes and the README's images |

@@ -300,94 +300,114 @@ saved at 1800 shows 1800 again. A new match resets the offset.
 
 ## TAS projects (`.r2m`)
 
-A project holds one TAS: its movie, its save states and the mode
-(`proxy/project.cpp`; the file layout is in `proxy/project.h`). Only the
-open project's states are listed. One project is always open: the last one
-used (`%LOCALAPPDATA%\Rivals2TAS\last_project.txt`), else
+A project holds one TAS: its movie, the read-only / read+write mode, and
+its workflow (`proxy/project.cpp`; the file layout is in `proxy/project.h`).
+One project is always open: the last one used
+(`%LOCALAPPDATA%\Rivals2TAS\last_project.txt`), else
 `Documents\Rivals 2 TAS\Untitled.r2m`.
 
-### The movie model
+### Two workflows over one movie
 
-It follows the standard re-recording model used by Dolphin, BizHawk, FCEUX
-and lsnes, as TASVideos documents it
-([Laws of TAS: On Savestates](https://tasvideos.org/LawsOfTAS/OnSavestates)):
+The first version followed the classic re-recording model (Dolphin, FCEUX,
+BizHawk without TAStudio; see TASVideos'
+[Laws of TAS: On Savestates](https://tasvideos.org/LawsOfTAS/OnSavestates)).
+The piano roll needed a different one (BizHawk's TAStudio). Each has its
+strengths, so a project picks one (`project::Workflow`, the `FLOW` chunk)
+and the two never see each other's save states. Both edit the same
+`g_project.movie`, and the bookkeeping that keeps each workflow's states
+honest runs whichever is active.
+
+Shared by both:
 
 - **The movie** is every player's input on every match frame, recorded
   from the server simulation's `snapnet_simulation_get_input` (after the
   overlay's or playback's rewrite), so it's what the match actually ran on.
-- **Every save state keeps the input history that led to it** (frames 0 to
-  its frame).
-- **Read+write**: loading a state makes its history the movie; recording
-  continues from its frame and drops the movie's later frames.
-- **Read-only**: loading a state plays the movie on from its frame; nothing
-  changes. The state has to be on the movie's timeline (its history matches
-  the movie's frames); otherwise the load is refused before the game loads
-  anything. Past the movie's end the player has control, still not
-  recording. Switching to read+write takes over at the current frame.
+- **Following the movie.** The tool keeps the current match's **timeline**
+  (the inputs it actually ran on). The match follows the movie from loading
+  one of the workflow's states (or from the start of a match with an empty
+  movie) until it plays a frame differently. A new match on a project that
+  has a movie leaves it alone until a state is loaded (match frames restart
+  every match, so a new match lines up with the movie's frame numbers but
+  not its inputs).
+- **Read-only** feeds the movie's inputs in while the match follows it
+  (`playback::Apply`).
 
-Besides the movie the tool keeps the current match's **timeline**: the
-inputs the game actually ran on, from the match's start or the loaded
-state's history. Saving copies the timeline into the state. The movie only
-follows the timeline in read+write while the match is **on the movie**:
-after loading one of the project's states, or from the start of a match
-when the movie is empty. A new match on a project that has a movie leaves
-it alone until a state is loaded. (Match frames restart every match, so a
-new match lines up with the movie's frame numbers but not its timeline. The
-first version recorded it anyway, and reopening a project and playing a bit
-before loading a state wiped its recording.)
+**Classic** (versions 1 and 2 of the file were classic only, and open as
+classic unchanged):
 
-**Storage.** States are stored as the bytes of a `.r2state` file plus their
-frame and history. Input logs store, per frame, only the players whose input
-changed from the frame before, so idle or held input is a byte a frame. In
-memory the movie and timeline are decoded; each state's history stays
-encoded. Version 1 projects had one input log and no per-state history:
-opening one gives each state the movie up to its frame. Imported `.r2state`
-files have no history and use the movie's.
+- Every save state (`STAT`) keeps the input history that led to it (frames
+  0 to its frame). `project::StateTree()` derives the branches from those:
+  a state's parent is the latest-frame state whose history is the start of
+  its own; the same check against the encoded movie marks the states the
+  movie passes through (rechecked at most every 300 ms). `proxy/timeline.cpp`
+  draws it with GDI+ as a tidy tree (leaves take columns in depth-first
+  order, parents center over their children), fitted or zoomed and panned.
+- Read+write: loading a state makes its history the movie
+  (`JoinMovieLocked`); recording continues from its frame and drops the
+  movie's later frames (`PutTruncate`). Switching to read+write during
+  playback takes over at the current frame the same way.
+- Read-only: loading a state plays the movie on from its frame; the state
+  has to be on the movie's timeline, else the load is refused before the
+  game loads anything.
+- **Playing a branch** (right-click in the tree, `playback::PlayBranch`):
+  read-only, but the playback source is the clicked state's own saved inputs
+  instead of the movie, from an earlier state on that branch (the selected
+  one if it's an ancestor, else the branch's first state). It ends at the
+  next load, mode switch, match or project.
 
-**Saving.** A new save state is written right away, the movie every 5
-seconds, and the open project before switching to another. Writes go to
+**Piano roll:**
+
+- Recording overwrites the frame being played (`Put`) and keeps the frames
+  after it, like TAStudio's recording mode. Past the movie's end in
+  read-only the movie is still the start of the timeline, so switching to
+  read+write there appends what was played and recording carries on.
+- **Anchors** (automatic save states, `ANCH`): while the match follows the
+  movie and within it, the game thread saves one whenever there's none in
+  the last 10 frames (`kAnchorInterval`), quietly, through the same save
+  path as a branch. They live in a `std::map<frame, .r2state bytes>` (about
+  3.5 KB each: an 8-minute movie is about 10 MB in memory). Any change to
+  the movie at frame F, in either workflow (an edit, a re-recorded input, a
+  classic load that cuts the movie), drops the anchors from F on: an anchor
+  saved at match frame F already includes frame F's inputs. Only about one a
+  second is written to the file (`kFileAnchorSpacing`, 60 frames).
+- **Branches** (`BRCH`) are explicit: a name, the frame and save state they
+  were made at, and the whole movie (encoded) at that moment. Loading one
+  makes it the movie when the game's `LoadState` runs, keeps the anchors
+  before the first frame where the two movies differ, and adds the branch's
+  state as an anchor. If the current movie isn't identical to some branch's,
+  it's kept first as a new branch (with the latest anchor as its save
+  state), so a load never loses work.
+- **Going to a frame** (`playback::SeekTo`): pause, load the latest anchor at
+  or before the frame, and when its `LoadState` runs queue `frame - anchor`
+  steps on the game's frame advance (`TasStep`, one per rendered frame): at
+  most 9 with anchors every 10 frames.
+
+Why not one model: per-state input copies made up most of a classic
+project's size (a state 4 minutes in carries 40-85 KB of inputs against
+3-4 KB of game data), which doesn't scale to a save state every 10 frames;
+and the piano roll's "keep the frames after an edit" is the opposite of
+classic re-recording's "a new take replaces the rest".
+
+**Storage.** Input logs store, per frame, only the players whose input
+changed from the frame before, so idle or held input is a byte a frame
+(2.5-6 bytes a frame in real projects). In memory the movie and timeline are
+decoded; save states' histories and branches stay encoded. Encoded logs also make "log A is the start
+of log B" a byte-prefix check after the 5-byte header, since each frame's
+bytes depend only on that frame and the ones before.
+
+**Saving.** A new save state or branch is written right away, everything
+else every 5 seconds, and the open project before switching to another. Writes go to
 `<file>.saving` and are then swapped in, so a crash mid-write can't leave a
 half-written project. Opening a project also writes `<file>.bak` as it was.
 
-### Timeline (branch tree)
-
-`project::StateTree()` derives the branches from the histories states
-already keep: a state's parent is the latest-frame state whose history is
-the start of its own. Encoded input logs make that cheap: after the 5-byte
-header each frame's bytes depend only on that frame and the ones before, so
-"history A is the start of history B" is "A's bytes after the header are a
-prefix of B's". The same check against the encoded movie marks the states
-the movie passes through (rechecked at most every 300 ms, since the movie
-changes every frame while recording). `proxy/timeline.cpp` draws it with
-GDI+ (anti-aliased Bézier edges, rounded nodes) as a tidy tree: leaves take
-columns in depth-first order, parents center over their children. The view
-is either fitted (the whole tree, at most 100%) or a zoom (20%–300%) and pan,
-clipped to the tree area. Leaving fit mode keeps the tree where it is;
-zooming keeps the point under the cursor still. The panel never takes focus
-(`WS_EX_NOACTIVATE`), but Windows' default "scroll inactive windows" sends
-the wheel to the window under the cursor anyway; the −/+ buttons cover the
-case where that setting is off.
-
-**Playing a branch** (right-click in the timeline, `playback::PlayBranch`):
-read-only, but the playback source is the clicked state's own saved inputs
-instead of the movie, so watching another branch never drops the movie (or
-its unsaved tail). It starts from an earlier state on that branch: the
-selected one if it's an ancestor, else the branch's first state. The branch
-source is armed by `project::PrepareBranch`, becomes active when that start
-state's load is prepared (the read-only check is against the branch), and
-ends at the next load, mode switch, match or project. Taking over in
-read+write works as usual: the movie becomes what was played.
-
 ### Playback
 
-`proxy/playback.cpp`: in read-only, once the game's `LoadState` runs (the
-match frame jumps to the state's frame), every player's input on each
-following frame is replaced by the movie's, until it ends. Two places, both
-keyed by frame:
+`proxy/playback.cpp`: in read-only, while the match follows the movie,
+every player's input on each frame is replaced by the movie's. Two places,
+both keyed by frame:
 
 - the **server simulation's read** (`snapnet_simulation_get_input`,
   rewritten in place as for the overlay): what the match actually runs on.
-  A server frame past the movie's end ends playback.
 - the **client's input sampler**, so the client's prediction (what's on
   screen) agrees and doesn't keep correcting. SnapNet hands the sampler an
   input record (`0x58` bytes, bitwriter first) whose frame number is at
@@ -395,9 +415,6 @@ keyed by frame:
   input frames and server frames share one numbering (a pause logged
   client input frame 1394 against server frame 1394), so the record's frame
   goes through the same match-frame offset.
-
-The timeline keeps recording during playback (it gets the movie's inputs),
-so a state saved while watching has the right history.
 
 ## Player input
 
@@ -427,27 +444,15 @@ focus from the game, and the 50 ms layout timer then keeps each panel at its
 offset from the game window's client corner. Positions and sizes are in
 DPI-independent units.
 
-**Piano roll** (`proxy/pianoroll.cpp`, hosted by the overlay like the
-branches view). It edits the project's movie directly: `project::EditMovie`
-sets one player's input on one frame and, unlike recording (`Put`), keeps
-the frames after it; a frame past the end extends the movie with neutral
-frames (the last frame's input with `inputs::Neutralize`: no action bits,
-axes at rest, control-settings bits kept). Editing first calls
-`playback::BeforeEdit`: read+write switches to read-only (recording would
-truncate the movie at the current frame and drop the edits), a branch
-playing stops, and if the match is on the movie, playback restarts from the
-current frame so edits ahead of it are played. An edit to a frame the match
-has already played takes the match off the movie's timeline.
-
-**Going to a frame** (`playback::SeekTo`): `project::SeekStart` finds the
-latest state at or before the frame whose saved inputs are a prefix of the
-movie (the same encoded-bytes check as the branch tree, so states after an
-edit drop out). The tool pauses, loads that state in read-only and, when
-`LoadState` runs, queues `frame - stateFrame` steps on the game's frame
-advance (`TasStep`), one per rendered frame: the movie replays to the frame
-and stops there. Not done yet: automatic states while playing (for short
-seeks), fast-forward (SnapNet's server can run up to 10 ticks per call), and
-comparing a replay's state bytes with a saved state's to mark desyncs.
+**Piano roll** (`proxy/pianoroll.cpp`, hosted by the overlay). It edits the
+project's movie directly: `project::EditMovie` sets one player's input on
+one frame and keeps the frames after it; a frame past the end extends the
+movie with neutral frames (the last frame's input with
+`inputs::Neutralize`: no action bits, axes at rest, control-settings bits
+kept). Every edit drops the anchors from its frame on. Editing first calls
+`playback::BeforeEdit`, which switches read+write to read-only, since
+recording would overwrite the edits as the match reaches them. Green marks in
+the frame column are anchors; orange dots, branches.
 
 The input layout helpers (`GetAxis`, `PutAxis`, the action bits) moved to
 `proxy/inputs.h` so the overlay, the piano roll and the project share them.

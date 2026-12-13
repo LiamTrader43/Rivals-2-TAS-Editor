@@ -162,8 +162,20 @@ std::string ObjectName(uintptr_t object)
 CRITICAL_SECTION g_lock;  // g_message
 char g_message[160] = "";
 
-std::atomic<int> g_request{ 0 };  // 0 none, 1 save, 2 load
+// 0 none, 1 new branch, 2 load a branch (g_requestIndex), 3 load the anchor
+// at g_requestFrame (going to a frame).
+enum Request
+{
+    kNoRequest,
+    kSaveBranch,
+    kLoadBranch,
+    kLoadAnchor,
+};
+std::atomic<int> g_request{ kNoRequest };
 std::atomic<int> g_requestIndex{ -1 };
+std::atomic<int> g_requestFrame{ -1 };
+bool g_savingAnchor = false;  // the save in progress is an automatic one (quiet)
+int g_anchorRetryFrame = INT32_MIN;  // after a failed automatic save, wait until this frame
 
 // From the bitwriter hook (inside the game's SaveState).
 std::atomic<uintptr_t> g_capturedRegistry{ 0 };
@@ -627,7 +639,11 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
         {
             if (--g_waitFrames <= 0)
             {
-                SetMessage("%s failed: the game didn't save", g_phase == Phase::WaitSaveForFile ? "Save" : "Load");
+                if (g_savingAnchor)
+                    g_anchorRetryFrame = MatchFrame(TasServerFrame()) + project::kAnchorInterval;
+                else
+                    SetMessage("%s failed: the game didn't save",
+                               g_phase == Phase::WaitSaveForFile ? "Save" : "Load");
                 g_phase = Phase::Idle;
             }
             return;
@@ -649,19 +665,37 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
             state.matchFrame = g_capturedMatchFrame;
             if (!ExportSlot(slot, state))
             {
-                SetMessage("Save failed: couldn't read the game's save");
+                if (g_savingAnchor)
+                    g_anchorRetryFrame = state.matchFrame + project::kAnchorInterval;
+                else
+                    SetMessage("Save failed: couldn't read the game's save");
                 return;
             }
+            std::vector<uint8_t> bytes = Serialize(state);
+            if (g_savingAnchor)
+            {
+                project::AddAnchor(state.matchFrame, std::move(bytes));
+                return;
+            }
+            bool classic = project::GetWorkflow() == project::Workflow::Classic;
             SYSTEMTIME now;
             GetLocalTime(&now);
             wchar_t name[64];
-            for (int attempt = 1; attempt == 1 || project::HasState(name); ++attempt)  // two saves in one second
+            for (int attempt = 1;  // two in one second
+                 attempt == 1 || (classic ? project::HasState(name) : project::HasBranch(name)); ++attempt)
                 swprintf_s(name, attempt == 1 ? L"%04d%02d%02d-%02d%02d%02d_f%d" : L"%04d%02d%02d-%02d%02d%02d_f%d-%d",
                            now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, state.matchFrame,
                            attempt);
-            std::vector<uint8_t> bytes = Serialize(state);
-            project::SaveState(name, std::move(bytes), state.matchFrame);
-            SetMessage("Saved a new state at frame %d", state.matchFrame);
+            if (classic)
+            {
+                project::SaveState(name, std::move(bytes), state.matchFrame);
+                SetMessage("Saved a new state at frame %d", state.matchFrame);
+            }
+            else
+            {
+                project::SaveBranch(name, std::move(bytes), state.matchFrame);
+                SetMessage("New branch %d at frame %d", project::BranchCount(), state.matchFrame);
+            }
             return;
         }
 
@@ -686,9 +720,27 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
         break;
     }
 
-    int request = g_request.exchange(0);
+    int request = g_request.exchange(kNoRequest);
     if (!request)
+    {
+        // Nothing asked for: an automatic save state, if the match follows
+        // the movie and it's been a while (quietly; a failure waits a bit).
+        int frame = MatchFrame(serverFrame);
+        const char* why = nullptr;
+        if (saveStateMessageType < 0 || !client || frame < g_anchorRetryFrame || !project::WantsAnchor(frame) ||
+            !TasGameBuildKnown() || !TasMatchRunning(&why))
+            return;
+        g_capturedSlot = 0;
+        if (!SendMessage(client, saveStateMessageType, kMessageSave))
+        {
+            g_anchorRetryFrame = frame + project::kAnchorInterval;
+            return;
+        }
+        g_savingAnchor = true;
+        g_phase = Phase::WaitSaveForFile;
+        g_waitFrames = 120;
         return;
+    }
     if (saveStateMessageType < 0 || !client)
     {
         SetMessage("No match running");
@@ -705,23 +757,29 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
         SetMessage("%s", notRunning);
         return;
     }
-    if (request == 2)
+    if (request == kLoadBranch || request == kLoadAnchor)
     {
         std::wstring name;
         std::vector<uint8_t> bytes;
-        if (!project::StateData(g_requestIndex, bytes, name))
-        {
-            SetMessage("No save state selected");
-            return;
-        }
         const char* error = nullptr;
-        // The project checks it can load (read-only: on the movie's
-        // timeline) and applies its inputs once the game loads it.
-        if (!project::PrepareLoad(g_requestIndex, &error))
+        // The project remembers what's loading and applies it (a branch
+        // becomes the movie) once the game loads it.
+        bool classic = project::GetWorkflow() == project::Workflow::Classic;
+        bool ok = request == kLoadAnchor ? project::PrepareAnchorLoad(g_requestFrame, bytes, &error)
+                  : classic              ? project::PrepareStateLoad(g_requestIndex, bytes, name, &error)
+                                         : project::PrepareBranchLoad(g_requestIndex, bytes, name, &error);
+        if (!ok)
         {
             SetMessage("Can't load it: %s", error);
             return;
         }
+        wchar_t text[48];
+        int index = (g_requestIndex < 0 ? Selected() : g_requestIndex.load()) + 1;
+        if (request == kLoadAnchor)
+            swprintf_s(text, L"the save state at frame %d", g_requestFrame.load());
+        else
+            swprintf_s(text, classic ? L"state %d" : L"branch %d", index);
+        name = text;
         g_pendingLoad = StateFile{};
         if (!Parse(bytes, g_pendingLoad, &error))
         {
@@ -739,7 +797,8 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
         SetMessage("Couldn't send the save");
         return;
     }
-    g_phase = request == 1 ? Phase::WaitSaveForFile : Phase::WaitSaveForLoad;
+    g_savingAnchor = false;
+    g_phase = request == kSaveBranch ? Phase::WaitSaveForFile : Phase::WaitSaveForLoad;
     g_waitFrames = 120;
 }
 
@@ -757,7 +816,7 @@ bool MatchRunningNow()
 void RequestSave()
 {
     if (MatchRunningNow())
-        g_request = 1;
+        g_request = kSaveBranch;
 }
 
 void RequestLoad(int index)
@@ -765,38 +824,43 @@ void RequestLoad(int index)
     if (!MatchRunningNow())
         return;
     g_requestIndex = index;
-    g_request = 2;
+    g_request = kLoadBranch;
+}
+
+void RequestLoadAnchor(int frame)
+{
+    if (!MatchRunningNow())
+        return;
+    g_requestFrame = frame;
+    g_request = kLoadAnchor;
+}
+
+bool Classic()
+{
+    return project::GetWorkflow() == project::Workflow::Classic;
 }
 
 int Count()
 {
-    return project::StateCount();
+    return Classic() ? project::StateCount() : project::BranchCount();
 }
 
 int Selected()
 {
-    return project::Selected();
+    return Classic() ? project::SelectedState() : project::SelectedBranch();
 }
 
 void SelectRelative(int delta)
 {
-    project::SelectRelative(delta);
+    if (Classic())
+        project::SelectStateRelative(delta);
+    else
+        project::SelectBranchRelative(delta);
 }
 
 bool Label(int index, char* out, size_t size)
 {
-    std::wstring stored = project::StateName(index);
-    if (stored.empty())
-        return false;
-    // "20261111-213045_f1520" -> "3/7  11/11 21:30:45  frame 1520"
-    std::string name = Narrow(stored);
-    int count = project::StateCount();
-    int y, mo, d, h, mi, s, frame = -1;
-    if (sscanf_s(name.c_str(), "%4d%2d%2d-%2d%2d%2d_f%d", &y, &mo, &d, &h, &mi, &s, &frame) >= 6)
-        snprintf(out, size, "%d/%d  %02d/%02d %02d:%02d:%02d  frame %d", index + 1, count, mo, d, h, mi, s, frame);
-    else
-        snprintf(out, size, "%d/%d  %s", index + 1, count, name.c_str());
-    return true;
+    return Classic() ? project::StateLabel(index, out, size) : project::BranchLabel(index, out, size);
 }
 
 void LastMessage(char* out, size_t size)

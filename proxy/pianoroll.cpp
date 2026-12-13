@@ -36,6 +36,7 @@ const COLORREF kControl = RGB(46, 46, 56);
 const COLORREF kCurrentRow = RGB(92, 58, 22);
 const COLORREF kSelectedRow = RGB(46, 58, 92);
 const COLORREF kPad = RGB(34, 34, 42);
+const COLORREF kAnchor = RGB(80, 190, 110);  // an automatic save state
 
 constexpr int kPlayersShown = 2;  // the overlay drives players 1 and 2
 constexpr int kExtraRows = 600;   // rows past the movie's end, to extend it
@@ -229,7 +230,6 @@ void SetSticks(bool right, int x, int y)
         if (!ok)
             break;
     }
-    playback::AfterEdit();
     SetMessage("%s stick %d, %d on frames %d-%d", right ? "Right" : "Left", x, y, SelFirst(), SelLast());
 }
 
@@ -359,10 +359,12 @@ void Paint(HDC dc, int width, int height, float unit)
     Text(dc, "R-stick", { S(kRightStickX), S(kHeaderY), S(kRightStickX + kRightStickW), S(kHeaderY + kHeaderH) },
          kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Save states, marked in the frame column.
-    std::set<int> statesOnMovie, otherStates;
-    for (const project::TreeNode& node : project::StateTree())
-        (node.onMovie ? statesOnMovie : otherStates).insert(node.frame);
+    // Automatic save states (green) and branches (orange), marked in the
+    // frame column.
+    std::vector<int> anchorList = project::AnchorFrames(g_top, g_top + g_rows);
+    std::set<int> anchors(anchorList.begin(), anchorList.end()), branchFrames;
+    for (const project::BranchInfo& branch : project::Branches())
+        branchFrames.insert(branch.frame);
 
     // Rows
     int right = kRightStickX + kRightStickW;
@@ -388,9 +390,11 @@ void Paint(HDC dc, int width, int height, float unit)
         snprintf(number, sizeof(number), "%d", frame);
         RECT numberRect{ S(kFrameX + 12), S(y), S(kFrameX + kFrameW - 4), S(y + kRowH) };
         Text(dc, number, numberRect, past ? kFaint : kText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        if (statesOnMovie.count(frame) || otherStates.count(frame))
+        if (anchors.count(frame))
+            Fill(dc, { S(kFrameX), S(y + 2), S(kFrameX + 3), S(y + kRowH - 2) }, kAnchor);
+        if (branchFrames.count(frame))
         {
-            HBRUSH dot = CreateSolidBrush(statesOnMovie.count(frame) ? kAccent : kFaint);
+            HBRUSH dot = CreateSolidBrush(kAccent);
             HGDIOBJ oldBrush = SelectObject(dc, dot);
             HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
             int cy = S(y + kRowH / 2);
@@ -465,7 +469,7 @@ void Paint(HDC dc, int width, int height, float unit)
         "Click a cell to flip it; drag down to paint.",
         "Click a frame number to select (Shift: range),",
         "then drag a pad to set those frames' stick.",
-        "Double-click a frame number to go to it.",
+        "Double-click a frame number to go to it (green: saved).",
     };
     for (int i = 0; i < 4; ++i)
         Text(dc, hints[i], { S(textX), S(leftPad.y + 22 + i * 16), width - S(12), S(leftPad.y + 38 + i * 16) },
@@ -564,8 +568,7 @@ bool MouseDown(int x, int y, bool right, bool doubleClick, bool shift)
         g_dragLast = frame;
         g_drag = Drag::Paint;
         PaintToggle(frame);
-        playback::AfterEdit();
-        g_follow = false;
+            g_follow = false;
         return true;
     }
     if (lx >= kStickX && lx < kRightStickX + kRightStickW)  // a stick cell
@@ -612,7 +615,6 @@ void MouseMove(int x, int y)
     for (int f = g_dragLast + step; f != frame + step; f += step)
         PaintToggle(f);
     g_dragLast = frame;
-    playback::AfterEdit();
 }
 
 void MouseUp()

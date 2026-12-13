@@ -588,7 +588,7 @@ int InputSamplerHook(void* writer, int localPlayer, void* user)
     {
         int frame = -1;
         if (SafeCopy(&frame, static_cast<char*>(writer) + kInputRecordFrame, sizeof(frame)))
-            rewrite = playback::Apply(states::MatchFrame(frame), localPlayer, bytes, bits, false);
+            rewrite = playback::Apply(states::MatchFrame(frame), localPlayer, bytes, bits);
     }
     else if (overlay::OverrideActive(localPlayer))
     {
@@ -803,19 +803,23 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
     }
     else if (strcmp(word, "save") == 0)
     {
+        bool classic = project::GetWorkflow() == project::Workflow::Classic;
         states::RequestSave();
-        sprintf_s(reply, replySize, "saving a new state");
+        sprintf_s(reply, replySize, classic ? "saving a new state" : "making a new branch");
     }
     else if (strcmp(word, "load") == 0)
     {
-        // "load" = the selected state, "load n" = state n (1-based, as listed)
+        // "load" = the selected state/branch, "load n" = number n (1-based, as listed)
+        bool classic = project::GetWorkflow() == project::Workflow::Classic;
         int index = strstr(command, " ") ? count - 1 : -1;
         states::RequestLoad(index);
-        sprintf_s(reply, replySize, "loading state %d", index < 0 ? states::Selected() + 1 : index + 1);
+        sprintf_s(reply, replySize, "loading %s %d", classic ? "state" : "branch",
+                  index < 0 ? states::Selected() + 1 : index + 1);
     }
-    else if (strcmp(word, "states") == 0)
+    else if (strcmp(word, "branches") == 0 || strcmp(word, "states") == 0)
     {
-        int n = states::Count(), used = sprintf_s(reply, replySize, "%d state(s)", n);
+        bool classic = project::GetWorkflow() == project::Workflow::Classic;
+        int n = states::Count(), used = sprintf_s(reply, replySize, "%d %s", n, classic ? "state(s)" : "branch(es)");
         for (int i = 0; i < n && used > 0 && static_cast<size_t>(used) + 64 < replySize; ++i)
         {
             char label[96];
@@ -830,9 +834,23 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
                   g_stepRequests.load() + g_serverStepsPending.load() + g_pluginSteps.load(),
                   Subsystem() ? "game's own" : "proxy stepping (game's not found yet)", g_trace ? "on" : "off");
     }
+    else if (strcmp(word, "goto") == 0 || strcmp(word, "seek") == 0)
+    {
+        // "goto n": go to movie frame n (load the save state before it, replay to it)
+        int frame = -1;
+        if (sscanf_s(command, "%*s %d", &frame) != 1 || frame < 0)
+        {
+            sprintf_s(reply, replySize, "error: goto <frame>");
+            return;
+        }
+        playback::SeekTo(frame);
+        char text[160];
+        playback::Describe(text, sizeof(text));
+        sprintf_s(reply, replySize, "%s", text);
+    }
     else if (strcmp(word, "branch") == 0)
     {
-        // "branch n": play the branch to state n (1-based, as listed)
+        // Classic: "branch n" plays the branch to state n (1-based, as listed)
         if (!strstr(command, " ") || count < 1)
         {
             sprintf_s(reply, replySize, "error: branch <state number>");
@@ -843,10 +861,20 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
         playback::Describe(text, sizeof(text));
         sprintf_s(reply, replySize, "%s", text);
     }
+    else if (strcmp(word, "workflow") == 0)
+    {
+        // "workflow" shows it; "workflow classic" / "workflow pianoroll" sets it.
+        if (strstr(command, " classic"))
+            project::SetWorkflow(project::Workflow::Classic);
+        else if (strstr(command, " piano"))
+            project::SetWorkflow(project::Workflow::PianoRoll);
+        sprintf_s(reply, replySize, "workflow: %s",
+                  project::GetWorkflow() == project::Workflow::Classic ? "classic" : "piano roll");
+    }
     else if (strcmp(word, "mode") == 0 || strcmp(word, "play") == 0)
     {
-        // "mode" shows it; "mode ro" / "mode rw" sets it; "play" = read-only
-        // and load the selected state (plays the movie from it).
+        // "mode" shows it; "mode ro" / "mode rw" sets it; classic "play" =
+        // read-only and load the selected state (plays the movie from it).
         if (strcmp(word, "play") == 0 || strstr(command, " ro"))
             playback::SetReadOnly(true);
         else if (strstr(command, " rw"))
@@ -918,8 +946,9 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
     else
     {
         sprintf_s(reply, replySize,
-                  "error: unknown command (pause, resume, step [n], save, load [n], states, "
-                  "mode [ro|rw], play, branch <n>, project, status, hitboxes [on|off], trace on|off)");
+                  "error: unknown command (pause, resume, step [n], save, load [n], states|branches, "
+                  "mode [ro|rw], workflow [classic|pianoroll], classic: play, branch <n>; piano roll: goto <frame>; "
+                  "project, status, hitboxes [on|off], trace on|off)");
     }
 }
 
@@ -1358,7 +1387,7 @@ void OverrideStoredInput(void* simulation, void* reader, int player)
     uint8_t before[32];
     memcpy(before, bytes, sizeof(before));
     if (playing)
-        playback::Apply(states::MatchFrame(ReadInt(server, kServerFrame)), player, bytes, bits, true);
+        playback::Apply(states::MatchFrame(ReadInt(server, kServerFrame)), player, bytes, bits);
     else
         overlay::ApplyTo(player, bytes, bits);
     if (memcmp(before, bytes, count) == 0)

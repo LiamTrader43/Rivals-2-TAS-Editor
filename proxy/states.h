@@ -1,10 +1,12 @@
 // Save states, built on the game's own (training mode) save states.
 //
-// Saving sends the game's save message for slot 0 and then adds that slot,
-// in the .r2state format, to the open TAS project (project.h) as
-// <time>_f<frame>. Loading reads a project's state back into slot 0 and
-// sends the game's load message. States work across game sessions on the
-// same game build.
+// Saving sends the game's save message for slot 0 and then takes that slot,
+// in the .r2state format, into the open TAS project (project.h): when asked
+// (Num7) as a classic save state or a piano roll branch, depending on the
+// project's workflow, and in the piano roll also as an automatic save state
+// ("anchor") every few frames while the match follows the movie. Loading
+// writes one back into slot 0 and sends the game's load message.
+// States work across game sessions on the same game build.
 #pragma once
 
 #include <cstddef>
@@ -34,8 +36,10 @@ void ResetMatchFrame();
 void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int serverFrame);
 
 // Any thread (hotkeys, overlay, control pipe).
-void RequestSave();          // a new state
-void RequestLoad(int index);  // -1: the selected state
+void RequestSave();               // a new classic save state / piano roll branch
+void RequestLoad(int index);      // one of them; -1: the selected one
+void RequestLoadAnchor(int frame);  // the automatic save state at `frame` (going to a frame)
+// The workflow's states (classic) or branches (piano roll), for the panels.
 int Count();
 int Selected();
 void SelectRelative(int delta);
