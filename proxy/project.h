@@ -85,7 +85,15 @@ enum class Workflow
     PianoRoll,
 };
 Workflow GetWorkflow();
+// Switching to the piano roll keeps the movie (as SwitchToPianoRoll(-1)).
 void SetWorkflow(Workflow workflow);
+// Classic -> piano roll, starting from the branch that leads to classic save
+// state `state` (its inputs become the movie), or with the movie as it is
+// (-1). Movie work that no branch holds is kept as a piano roll branch first,
+// and the classic states on the resulting movie also become the piano roll's
+// automatic save states, so going to a frame works right away. The classic
+// states themselves stay as they are.
+bool SwitchToPianoRoll(int state, const char** error);
 
 // ---------------------------------------------------------------------------
 // Classic: save states and their tree
@@ -97,6 +105,7 @@ void SelectState(int index);
 void SelectStateRelative(int delta);
 // "3/7  11/11 21:30:45  frame 1520"
 bool StateLabel(int index, char* out, size_t size);
+int StateFrame(int index);  // -1 if there's no such state
 bool HasState(const std::wstring& name);
 // The states as a tree of branches. A state's parent is the latest-frame
 // state whose input history is the start of its own (so it was played from

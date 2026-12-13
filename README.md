@@ -308,6 +308,20 @@ never see each other's save states, so you can switch (**Settings** >
 
 - **New projects** start in the piano roll workflow. **Projects from
   earlier versions** open as classic, exactly as they were.
+- **Classic to piano roll:** clicking **Piano roll** asks which movie to
+  start from:
+  - **The current movie**, as it is.
+  - **The branch to a save state:** click that state in the Branches tree
+    first; its inputs up to that state become the movie.
+
+  <img src="docs/switch.png" alt="Settings asking which movie to start the piano roll from" align="right" width="300">
+
+  Either way the classic save states on the movie also become the piano
+  roll's save states, so going to a frame works straight away, and the
+  classic states themselves stay as they are. If the movie being replaced
+  has work no branch holds, it's kept as a piano roll branch first.
+
+  <br clear="right">
 - Each workflow's states only match the movie while it hasn't been
   changed elsewhere: after switching, the other workflow's states from
   before an edit still load, later ones show as off the movie.
@@ -410,7 +424,7 @@ tools\tas.cmd step 10
 | `load [n]` | Load state / branch n (1-based), or the selected one |
 | `states`, `branches` | List them |
 | `mode [ro\|rw]` | Show or set read-only / read+write |
-| `workflow [classic\|pianoroll]` | Show or set the project's workflow |
+| `workflow [classic\|pianoroll [n]]` | Show or set the project's workflow; `pianoroll n` starts from the branch to classic state n |
 | `goto <frame>` | Piano roll: go to a movie frame (load the save state before it, replay to it) |
 | `play` | Classic: read-only, then load the selected state |
 | `branch <n>` | Classic: play the branch to state n |

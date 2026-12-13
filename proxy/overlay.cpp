@@ -61,6 +61,7 @@ PlayerInput g_players[kPlayers];
 std::atomic<bool> g_shown{ false };  // every panel (F1)
 std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Project & branches
 std::atomic<bool> g_pianoRollOpen{ false };  // the piano roll (its button or hotkey)
+bool g_choosingMovie = false;  // Settings: switching a classic project to the piano roll
 
 std::atomic<bool> g_paused{ false };
 std::atomic<bool> g_gameAdvance{ false };
@@ -176,6 +177,10 @@ constexpr Box kMode{ 12, 224, 276, 22 };
 // Settings panel: a row per hotkey, then the reset buttons.
 constexpr Box kWorkflowClassic{ 104, 50, 90, 22 };
 constexpr Box kWorkflowPianoRoll{ 198, 50, 90, 22 };
+// Switching a classic project to the piano roll: which movie to start from.
+constexpr Box kChooseCurrent{ 12, 100, 276, 22 };
+constexpr Box kChooseBranch{ 12, 126, 276, 22 };
+constexpr Box kChooseCancel{ 12, 292, 276, 22 };
 constexpr int kHotkeyTop = 100, kHotkeyRow = 26;
 Box HotkeyBox(int i)
 {
@@ -1048,6 +1053,7 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         else if (Classic() ? kSettingsWide.Contains(lx, ly) : kSettings.Contains(lx, ly))
         {
             g_settingsOpen = !g_settingsOpen;
+            g_choosingMovie = false;
             if (!g_settingsOpen)
                 hotkeys::CancelCapture();
             else if (g_panels[kSettingsPanel].window)
@@ -1180,8 +1186,31 @@ void PaintSettings(HWND window)
         // The project's workflow.
         bool classic = Classic();
         Text(dc, "Workflow", { S(12), S(50), S(100), S(72) }, kText);
-        Button(dc, kWorkflowClassic, "Classic", classic);
-        Button(dc, kWorkflowPianoRoll, "Piano roll", !classic);
+        Button(dc, kWorkflowClassic, "Classic", classic && !g_choosingMovie);
+        Button(dc, kWorkflowPianoRoll, "Piano roll", !classic || g_choosingMovie);
+        if (classic && g_choosingMovie)
+        {
+            // Which movie the piano roll starts from.
+            Text(dc, "Start the piano roll from:", { S(12), S(76), S(288), S(96) }, kText);
+            char label[96];
+            snprintf(label, sizeof(label), "The current movie (%d frames)", project::MovieFrames());
+            Button(dc, kChooseCurrent, label);
+            int state = project::SelectedState();
+            if (state >= 0)
+                snprintf(label, sizeof(label), "The branch to state %d (frame %d)", state + 1,
+                         project::StateFrame(state));
+            else
+                snprintf(label, sizeof(label), "A branch: pick a state in the tree");
+            Button(dc, kChooseBranch, label, state >= 0);
+            Text(dc,
+                 "To use another branch, click the state it leads to in the Branches tree; its inputs up to that "
+                 "state become the movie. Your classic save states stay as they are, and the ones on the movie "
+                 "also become the piano roll's save states.",
+                 { S(12), S(152), S(288), S(288) }, kDim, DT_LEFT | DT_WORDBREAK);
+            Button(dc, kChooseCancel, "Cancel");
+            return;
+        }
+        g_choosingMovie = false;
         Text(dc, "Hotkeys", { S(12), S(76), S(150), S(96) }, kText);
         Text(dc, "click to change", { S(156), S(76), S(288), S(96) }, kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         int capturing = hotkeys::Capturing();
@@ -1227,6 +1256,23 @@ LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM l
     {
         bool right = message == WM_RBUTTONDOWN;
         bool handled = false;
+        if (g_choosingMovie && !right)
+        {
+            if (kWorkflowClassic.Contains(lx, ly) || kChooseCancel.Contains(lx, ly))
+                g_choosingMovie = false;
+            else if (kChooseCurrent.Contains(lx, ly) || kChooseBranch.Contains(lx, ly))
+            {
+                int state = kChooseBranch.Contains(lx, ly) ? project::SelectedState() : -1;
+                const char* error = nullptr;
+                if (!kChooseBranch.Contains(lx, ly) || state >= 0)
+                {
+                    if (project::SwitchToPianoRoll(state, &error))
+                        g_choosingMovie = false;
+                }
+            }
+            InvalidateAll();
+            return 0;
+        }
         for (int i = 0; i < hotkeys::kActionCount && !handled; ++i)
         {
             if (!HotkeyBox(i).Contains(lx, ly))
@@ -1247,8 +1293,11 @@ LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM l
         {
             if (kWorkflowClassic.Contains(lx, ly))
                 project::SetWorkflow(project::Workflow::Classic);
-            else if (kWorkflowPianoRoll.Contains(lx, ly))
-                project::SetWorkflow(project::Workflow::PianoRoll);
+            else if (kWorkflowPianoRoll.Contains(lx, ly) && Classic())
+            {
+                hotkeys::CancelCapture();
+                g_choosingMovie = true;  // ask which movie to start from
+            }
             else if (kResetHotkeys.Contains(lx, ly))
                 hotkeys::ResetDefaults();
             else if (kResetLayout.Contains(lx, ly))

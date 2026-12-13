@@ -864,12 +864,29 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
     else if (strcmp(word, "workflow") == 0)
     {
         // "workflow" shows it; "workflow classic" / "workflow pianoroll" sets it.
+        // "workflow pianoroll <n>" starts the piano roll from the branch to
+        // classic state n (1-based, as listed).
+        int state = 0;
         if (strstr(command, " classic"))
             project::SetWorkflow(project::Workflow::Classic);
         else if (strstr(command, " piano"))
-            project::SetWorkflow(project::Workflow::PianoRoll);
-        sprintf_s(reply, replySize, "workflow: %s",
-                  project::GetWorkflow() == project::Workflow::Classic ? "classic" : "piano roll");
+        {
+            const char* error = nullptr;
+            if (sscanf_s(command, "%*s %*s %d", &state) == 1 && state >= 1)
+            {
+                if (!project::SwitchToPianoRoll(state - 1, &error))
+                {
+                    sprintf_s(reply, replySize, "error: %s", error);
+                    return;
+                }
+            }
+            else
+                project::SetWorkflow(project::Workflow::PianoRoll);
+        }
+        char text[200];
+        project::Message(text, sizeof(text));
+        sprintf_s(reply, replySize, "workflow: %s\n%s",
+                  project::GetWorkflow() == project::Workflow::Classic ? "classic" : "piano roll", text);
     }
     else if (strcmp(word, "mode") == 0 || strcmp(word, "play") == 0)
     {

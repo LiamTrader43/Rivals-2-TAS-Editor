@@ -105,6 +105,8 @@ void SelectBranch(int) {}
 int SelectedState() { return 21; }
 void SelectState(int) {}
 std::vector<TreeNode> StateTree() { return g_tree; }
+int StateFrame(int index) { return index >= 0 && index < static_cast<int>(g_tree.size()) ? g_tree[index].frame : -1; }
+bool SwitchToPianoRoll(int, const char**) { return true; }
 bool StateLabel(int index, char* out, size_t size)
 {
     snprintf(out, size, "%d/22  12/12 15:42:07  frame 4231", index + 1);
@@ -437,8 +439,13 @@ int wmain(int argc, wchar_t** argv)
     g_frame = 4231;
     Shot classicStates = Render(kStatesPanel, 300, 316, [](HWND window) { PaintStates(window); });
     Shot tree = Render(kBranchesPanel, 360, 430, [](HWND window) { PaintTimeline(window); });
+    // Settings, switching that classic project to the piano roll.
+    g_choosingMovie = true;
+    Shot switching = Render(kSettingsPanel, 300, 436, [](HWND window) { PaintSettings(window); });
+    g_choosingMovie = false;
     SavePng(classicStates.bitmap, out + L"\\states-classic.png");
     SavePng(tree.bitmap, out + L"\\timeline.png");
+    SavePng(switching.bitmap, out + L"\\switch.png");
     g_workflow = project::Workflow::PianoRoll;
     g_frame = kCurrentFrame;
 

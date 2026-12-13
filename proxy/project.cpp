@@ -907,6 +907,12 @@ Workflow GetWorkflow()
 
 void SetWorkflow(Workflow workflow)
 {
+    if (workflow == Workflow::PianoRoll)
+    {
+        const char* error = nullptr;
+        SwitchToPianoRoll(-1, &error);
+        return;
+    }
     {
         Lock lock;
         if (g_project.workflow == workflow)
@@ -916,7 +922,93 @@ void SetWorkflow(Workflow workflow)
         g_branchArmed = g_branchActive = false;
         g_dirty = true;
     }
-    SetMessage("Workflow: %s", workflow == Workflow::Classic ? "classic" : "piano roll");
+    SetMessage("Workflow: classic");
+}
+
+bool SwitchToPianoRoll(int state, const char** error)
+{
+    char message[200];
+    {
+        Lock lock;
+        if (g_project.workflow == Workflow::PianoRoll)
+        {
+            *error = "the project already uses the piano roll";
+            return false;
+        }
+        InputLog& movie = g_project.movie;
+        int kept = -1;
+        if (state >= 0)
+        {
+            if (state >= static_cast<int>(g_project.states.size()))
+            {
+                *error = "no such save state";
+                SetMessage("Can't switch to the piano roll: %s", *error);
+                return false;
+            }
+            const State& from = g_project.states[state];
+            InputLog chosen;
+            if (from.inputs.empty() || !DecodeLog(from.inputs.data(), from.inputs.size(), chosen))
+            {
+                *error = "that save state has no inputs of its own";
+                SetMessage("Can't switch to the piano roll: %s", *error);
+                return false;
+            }
+            std::vector<uint8_t> current = EncodeLog(movie, movie.size());
+            if (current != from.inputs)
+            {
+                // Movie work no branch holds: kept as a piano roll branch,
+                // with the latest classic state on it as its save state.
+                if (!movie.empty() && !MovieInBranchLocked())
+                {
+                    const State* latest = nullptr;
+                    for (const State& other : g_project.states)
+                        if (!other.inputs.empty() && other.frame >= 0 &&
+                            static_cast<size_t>(other.frame) < movie.size() &&
+                            EncodedPrefix(other.inputs, current) && (!latest || other.frame > latest->frame))
+                            latest = &other;
+                    if (latest)
+                    {
+                        Branch backup;
+                        backup.name = NowName(latest->frame);
+                        backup.frame = latest->frame;
+                        backup.state = latest->data;
+                        backup.inputs = std::move(current);
+                        g_project.branches.push_back(std::move(backup));
+                        kept = static_cast<int>(g_project.branches.size());
+                    }
+                }
+                DropAnchorsFromLocked(FirstDifference(movie, chosen));
+                movie = std::move(chosen);
+                g_onMovie = false;  // the match played something else
+                MovieChangedLocked();
+            }
+        }
+        // Classic states on the movie become the piano roll's save states.
+        std::vector<uint8_t> encoded = EncodeLog(movie, movie.size());
+        int seeded = 0;
+        for (const State& other : g_project.states)
+            if (!other.inputs.empty() && other.frame >= 0 && static_cast<size_t>(other.frame) < movie.size() &&
+                !g_project.anchors.count(other.frame) && EncodedPrefix(other.inputs, encoded))
+            {
+                g_project.anchors[other.frame] = other.data;
+                ++seeded;
+            }
+        g_project.workflow = Workflow::PianoRoll;
+        g_pendingLoad = PendingLoad{};
+        g_branchArmed = g_branchActive = false;
+        g_dirty = true;
+        int n = snprintf(message, sizeof(message), "Piano roll: ");
+        if (state >= 0)
+            n += snprintf(message + n, sizeof(message) - n, "the movie is the branch to state %d (%zu frames)",
+                          state + 1, movie.size());
+        else
+            n += snprintf(message + n, sizeof(message) - n, "kept the movie (%zu frames)", movie.size());
+        n += snprintf(message + n, sizeof(message) - n, ", %d save state%s from it", seeded, seeded == 1 ? "" : "s");
+        if (kept > 0)
+            snprintf(message + n, sizeof(message) - n, "; the old movie is branch %d", kept);
+    }
+    SetMessage("%s", message);
+    return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -971,6 +1063,12 @@ bool StateLabel(int index, char* out, size_t size)
     else
         snprintf(out, size, "%d/%d  %s", index + 1, count, name.c_str());
     return true;
+}
+
+int StateFrame(int index)
+{
+    Lock lock;
+    return index >= 0 && index < static_cast<int>(g_project.states.size()) ? g_project.states[index].frame : -1;
 }
 
 bool HasState(const std::wstring& name)

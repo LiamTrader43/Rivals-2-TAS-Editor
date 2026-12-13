@@ -382,6 +382,16 @@ classic unchanged):
   steps on the game's frame advance (`TasStep`, one per rendered frame): at
   most 9 with anchors every 10 frames.
 
+**Switching classic to piano roll** (`project::SwitchToPianoRoll`) lets the
+user pick the movie: as it is, or the branch to a classic state (that
+state's inputs, up to its frame, become the movie). Movie work no branch
+holds is first kept as a piano roll branch (with the latest classic state on
+it as its save state). Then every classic state whose inputs are the start
+of the movie is copied in as an anchor, so going to a frame works at once;
+the classic states themselves aren't touched. Piano roll to classic just
+switches: the movie stays, and classic states off it show as such in the
+tree.
+
 Why not one model: per-state input copies made up most of a classic
 project's size (a state 4 minutes in carries 40-85 KB of inputs against
 3-4 KB of game data), which doesn't scale to a save state every 10 frames;
