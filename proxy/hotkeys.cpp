@@ -31,7 +31,7 @@ const ActionInfo kActions[kActionCount] = {
     { "previous_state", "Previous state", { VK_NUMPAD1, 0 } },
     { "next_state", "Next state", { VK_NUMPAD3, 0 } },
     { "toggle_mode", "Read-only on/off", { VK_NUMPAD4, 0 } },
-    { "toggle_overlay", "Show/hide panels", { VK_NUMPAD5, 0 } },
+    { "toggle_overlay", "Show/hide panels", { VK_F1, 0 } },
     { "toggle_hitboxes", "Hitboxes on/off", { 0, 0 } },
 };
 

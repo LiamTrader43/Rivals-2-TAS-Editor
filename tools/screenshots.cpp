@@ -311,7 +311,7 @@ int wmain(int argc, wchar_t** argv)
     SavePng(branches.bitmap, out + L"\\timeline.png");
     SavePng(settings.bitmap, out + L"\\settings.png");
 
-    // Every panel together, as Num5 shows them.
+    // Every panel together, as F1 shows them.
     const int pad = 36, gap = 24;
     std::vector<std::pair<POINT, Shot>> placed;
     int x = pad;

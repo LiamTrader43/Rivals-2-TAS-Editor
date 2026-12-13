@@ -140,7 +140,7 @@ struct PlayerInput
 };
 PlayerInput g_players[kPlayers];
 
-std::atomic<bool> g_shown{ false };  // every panel (Num5)
+std::atomic<bool> g_shown{ false };  // every panel (F1)
 std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Save states & file
 
 std::atomic<bool> g_paused{ false };
@@ -1226,7 +1226,7 @@ LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM l
 
 // --------------------------------------------------------------------------
 // Placement: every panel where it was put, relative to the game window,
-// shown while the overlay is on (Num5) and the game is in front. Runs on a
+// shown while the overlay is on (F1) and the game is in front. Runs on a
 // 50 ms timer.
 // --------------------------------------------------------------------------
 

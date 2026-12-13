@@ -154,7 +154,7 @@ int wmain(int argc, wchar_t** argv)
             else if (loaded)
                 wprintf(L"Ready. Online play is blocked for this game session.\n"
                         L"Default keys: Num9 frame advance, Num6 resume, Num7 save state, Num8 load,\n"
-                        L"Num4 read-only / read+write, Num5 show/hide the overlay.\n"
+                        L"Num4 read-only / read+write, F1 show/hide the overlay.\n"
                         L"Change them in the overlay's Settings panel.\n");
             else
                 wprintf(L"The TAS tool isn't loaded, but online play is blocked for this game session.\n");

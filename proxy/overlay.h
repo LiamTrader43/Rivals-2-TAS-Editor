@@ -1,10 +1,11 @@
-// TAS overlay: four panels over the game window, all shown or hidden with
-// Num5:
+// TAS overlay: panels over the game window, all shown or hidden with the
+// show/hide hotkey (F1 by default):
 //   player 1's inputs (both sticks, buttons) to use on the next frames,
 //   e.g. before frame advancing
 //   player 2's inputs, the same
 //   save states & file: the project, its save states, the movie mode
 //   branches: the save states as a tree (the timeline)
+//   settings: the hotkeys and the layout reset (opened from save states & file)
 // Each can be moved (title bar), collapsed (its arrow, or double-click the
 // title) and resized (bottom-right corner); where they are is remembered.
 #pragma once

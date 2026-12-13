@@ -100,7 +100,7 @@ and loads the tool into every launch.
 
 **3. Start a local match**, in training mode or local versus.
 
-**4. Press Num5** to show the overlay and **Num9** to pause. You're ready! 🎉
+**4. Press F1** to show the overlay and **Num9** to pause. You're ready! 🎉
 
 > [!WARNING]
 > **Antivirus:** because it loads a DLL into another process,
@@ -112,7 +112,7 @@ and loads the tool into every launch.
 
 ## 🏁 Your first TAS
 
-1. Start a match, press **Num9** to pause, and **Num5** to show the panels.
+1. Start a match, press **Num9** to pause, and **F1** to show the panels.
 2. Press **Num7** to save a state at the start. Saving and loading happen
    instantly, even while paused.
 3. In the **Player 1** panel, drag the stick pad and click the buttons you
@@ -147,14 +147,14 @@ them can be changed in [Settings](#settings).
 | <kbd>Num8</kbd> | Load the selected state |
 | <kbd>Num1</kbd> / <kbd>Num3</kbd> | Select the previous / next state |
 | <kbd>Num4</kbd> | Switch between read-only and read+write |
-| <kbd>Num5</kbd> | Show/hide the overlay (all panels) |
+| <kbd>F1</kbd> | Show/hide the overlay (all panels) |
 | *(none)* | Hitboxes on/off |
 
 <a id="the-overlay"></a>
 
 ## 🪟 The overlay
 
-**Num5** shows the panels over the game. They're only visible while the
+**F1** shows the panels over the game. They're only visible while the
 game is in front, and clicking them never takes focus from the game, so the
 hotkeys keep working.
 
@@ -187,7 +187,7 @@ hotkeys keep working.
 
 > [!IMPORTANT]
 > **While the overlay is shown, both players' inputs come from their
-> panels, not their controllers.** Hide it with **Num5** to play with the
+> panels, not their controllers.** Hide it with **F1** to play with the
 > controllers again.
 
 - **Sticks:** drag a pad to set it (it snaps to the center and the edges);
@@ -228,7 +228,7 @@ to close it).
 - **Clear a hotkey:** right-click it.
 - A key can only do one thing: giving it to a new action takes it off the
   old one (the panel says so).
-- **Reset hotkeys** goes back to the number-pad defaults; **Reset layout**
+- **Reset hotkeys** goes back to the defaults; **Reset layout**
   puts the panels back where they started.
 - Show/hide panels always keeps a key, so the overlay can't be locked away.
 
@@ -379,7 +379,7 @@ Check that
 <details>
 <summary><b>The overlay doesn't show</b></summary>
 
-Press Num5 with the game in front, and use windowed or borderless mode.
+Press F1 with the game in front, and use windowed or borderless mode.
 </details>
 
 <details>

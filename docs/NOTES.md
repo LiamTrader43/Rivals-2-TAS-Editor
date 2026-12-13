@@ -415,7 +415,7 @@ assumes local player `n` is simulation player `n`, which holds for a single
 local client, and overrides players 0 and 1 the same way (sampler and
 stored input). A CPU's moves come from its AI in the simulation, so
 overriding a CPU slot's input probably does nothing: player 2 needs to be a
-human slot. While the overlay is shown (Num5), both players are always
+human slot. While the overlay is shown (F1), both players are always
 driven by their panels; there's no per-player switch back to the
 controller.
 
