@@ -278,6 +278,19 @@ builds the message and calls its handler (vtable `+0x2a0`; for
 transport right after sending, and the save or load happens on the server's
 next run, without a frame advance.
 
+**Only during a match.** Saving or loading on a menu or while the match is
+still loading isn't safe, so both are refused unless a match is really
+running (`TasMatchRunning` in `proxy.cpp`). `URivalsGameInstance+0x38d` is
+the session state, `ERivalsSessionState`: 0 None, 1 CharacterSelect,
+2 StageSelect, 3 VersusScreen (the stage and characters load here),
+4 Gameplay, 5 Results. It's copied from the simulation every frame
+(`0x14667d610`). The tool requires Gameplay and, like the game's own
+`CanPause` (which also wants the match's frame counter at 10 or more), 10
+server frames since Gameplay began. On the main menu there's no SnapNet
+session, so `snapnet_client_run_input` stops being called; a state not
+refreshed for a second counts as no match. Requests are refused right away
+(the message shows at once) and checked again on the game thread.
+
 **Match frame.** SnapNet's server frame (`server+0x8d4`) only counts up;
 loading a state doesn't rewind it. The proxy shows a match frame = server
 frame - offset. A save records the match frame when `SaveState` runs; a
@@ -594,6 +607,7 @@ it.
 | Hitbox flag | `kDrawHitboxes` | `+0x2a3` (renderer `0x14676a6a9` also checks `+0x2b6`) | `+0x29b` (`+0x2ae`) | `reflect.py SetDebugDrawHitboxes`: the thunk calls a one-line setter |
 | SnapNet subsystem fields | `kSubsystem*` | `+0x60→+0x90`, `+0xf0→+0x130`, `+0xf8..0xfa` (unchanged) | same | `reflect.py SetSingleFrameAdvanceEnabled` / `RequestFrameAdvance` |
 | World → game instance | `kWorldGameInstance` | `+0x228` (unchanged; `0x143328ff0`) | same | the call right before each `StaticClass` + IsA in the character code |
+| Session state | `kSessionState` | `+0x38d` on the game instance (`GetSessionState`; `CanPause` `0x146643340`) | not checked | `reflect.py GetSessionState`; `enum.py ERivalsSessionState` |
 | Save-state message fields | handler | `+0x38`, `+0x50`, `+0x74` (unchanged; `0x1468f6e50`) | same | `xref.py` on the "save/load state in online match!" log |
 
 The 2026-11-20 patch moved every game function and grew

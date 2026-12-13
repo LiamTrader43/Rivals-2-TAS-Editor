@@ -207,6 +207,8 @@ std::wstring g_pendingLoadName;
 std::unordered_map<std::string, uintptr_t> g_classes;  // name -> UClass*, this session
 uintptr_t g_classesRegistry = 0;  // the game registry g_classes was built for (a new match rebuilds)
 
+void EnsureInit();
+
 void SetMessage(const char* format, ...)
 {
     char text[sizeof(g_message)];
@@ -214,6 +216,7 @@ void SetMessage(const char* format, ...)
     va_start(args, format);
     vsnprintf(text, sizeof(text), format, args);
     va_end(args);
+    EnsureInit();  // also called from the hotkey and overlay threads
     EnterCriticalSection(&g_lock);
     strcpy_s(g_message, text);
     LeaveCriticalSection(&g_lock);
@@ -696,6 +699,12 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
         SetMessage("Save states are off: this game version needs a tool update");
         return;
     }
+    const char* notRunning = nullptr;
+    if (!TasMatchRunning(&notRunning))
+    {
+        SetMessage("%s", notRunning);
+        return;
+    }
     if (request == 2)
     {
         std::wstring name;
@@ -734,13 +743,27 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
     g_waitFrames = 120;
 }
 
+// Refused right away outside a running match (main menu, character select,
+// loading, results); the game thread checks again before acting.
+bool MatchRunningNow()
+{
+    const char* why = nullptr;
+    if (TasMatchRunning(&why))
+        return true;
+    SetMessage("%s", why);
+    return false;
+}
+
 void RequestSave()
 {
-    g_request = 1;
+    if (MatchRunningNow())
+        g_request = 1;
 }
 
 void RequestLoad(int index)
 {
+    if (!MatchRunningNow())
+        return;
     g_requestIndex = index;
     g_request = 2;
 }

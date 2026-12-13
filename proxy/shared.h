@@ -34,6 +34,11 @@ constexpr uint32_t kTasGameBuild = 0x2a71c276;
 // True if the running game is kTasGameBuild. Logs a mismatch once.
 bool TasGameBuildKnown();
 
+// True while a match is actually being played: not on a menu, in character
+// or stage select, while the match loads or on results. Otherwise false,
+// with a reason for the player.
+bool TasMatchRunning(const char** why);
+
 // The SnapNet server's frame counter (ticks since the match's server was
 // created; never goes back), or -1 without a match.
 int TasServerFrame();

@@ -258,7 +258,9 @@ the open project's states are listed, so each TAS keeps its own.
 
 > [!NOTE]
 > Save states only load in the same game version and match setup they were
-> made in.
+> made in, and only **during a match**: saving and loading are refused on
+> the menus, in character and stage select, while the match is loading,
+> and on the results screen.
 
 ### 🎞️ Movie and modes
 
@@ -410,6 +412,14 @@ game instance" when it does. After a game patch, see the entry above.
 
 The game's own frame advance wasn't found, so the tool is stepping the
 netcode itself. It still works, but the picture can stutter.
+</details>
+
+<details>
+<summary><b>"The match is still loading" or "Save states only work during a match"</b></summary>
+
+Save states are blocked outside a running match, so a state can't be made
+from (or loaded into) a half-loaded stage or a menu. Wait until the match
+is going (a fraction of a second after it starts), then try again.
 </details>
 
 <details>

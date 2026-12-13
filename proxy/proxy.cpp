@@ -497,6 +497,51 @@ void UpdateDebugDraw(char* subsystem)
 }
 
 // --------------------------------------------------------------------------
+// Is a match actually being played? Save states are only safe then: not on
+// the main menu, in character or stage select, on the Versus screen (where
+// the stage and characters load) or on results. URivalsGameInstance's
+// session state (copied from the simulation every frame, 0x14667d610) says
+// which screen it is; GetSessionState returns it. The game's own CanPause
+// (0x146643340) also waits until the match has run 10 frames, so this does
+// too. And without a SnapNet session (the main menu) client_run_input stops
+// being called, so a stale state times out.
+// --------------------------------------------------------------------------
+
+constexpr size_t kSessionState = 0x38d;  // ERivalsSessionState
+enum SessionState
+{
+    kSessionNone,             // main menu and the like
+    kSessionCharacterSelect,
+    kSessionStageSelect,
+    kSessionVersusScreen,     // the stage and characters are loading
+    kSessionGameplay,
+    kSessionResults,
+};
+constexpr int kGameplaySettleFrames = 10;
+constexpr ULONGLONG kSessionTimeoutMs = 1000;
+
+std::atomic<int> g_sessionState{ -1 };  // -1: unknown (no game instance)
+std::atomic<int> g_gameplayStart{ INT32_MIN };  // server frame Gameplay began at
+std::atomic<ULONGLONG> g_lastSessionTick{ 0 };
+
+// Once per frame on the game thread.
+void UpdateSession(char* subsystem)
+{
+    char* gameInstance = GameInstance(subsystem);
+    int state = gameInstance ? *reinterpret_cast<volatile uint8_t*>(gameInstance + kSessionState) : -1;
+    int previous = g_sessionState.exchange(state);
+    int frame = TasServerFrame();
+    if (state != kSessionGameplay)
+        g_gameplayStart = INT32_MIN;
+    else if (previous != kSessionGameplay)
+        // Seen for the first time mid-match (the tool loaded late): already settled.
+        g_gameplayStart = previous < 0 ? frame - kGameplaySettleFrames : frame;
+    if (state != previous)
+        Log("session state: %d", state);
+    g_lastSessionTick = GetTickCount64();
+}
+
+// --------------------------------------------------------------------------
 // Input sampling. snapnet_client_create copies the game's
 // input_sample_function (client config callback [3], the game's
 // 0x146463160) to client+0x118; the client calls it once per local player
@@ -1016,6 +1061,30 @@ uintptr_t TasGameBase()
     return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
 }
 
+bool TasMatchRunning(const char** why)
+{
+    if (GetTickCount64() - g_lastSessionTick > kSessionTimeoutMs)
+    {
+        *why = "No match running";
+        return false;
+    }
+    int state = g_sessionState;
+    int start = g_gameplayStart;
+    int frame = TasServerFrame();
+    if (state == kSessionVersusScreen || (state == kSessionGameplay && (frame < 0 || start == INT32_MIN ||
+                                                                         frame - start < kGameplaySettleFrames)))
+    {
+        *why = "The match is still loading";
+        return false;
+    }
+    if (state != kSessionGameplay)
+    {
+        *why = "Save states only work during a match";
+        return false;
+    }
+    return true;
+}
+
 bool TasGameBuildKnown()
 {
     static const uint32_t stamp = [] {
@@ -1175,6 +1244,7 @@ void Hook_snapnet_client_run_input(void* client, float deltaTime)
     }
     overlay::SetStatus(IsPaused(), subsystem != nullptr, states::MatchFrame(ReadInt(g_server.load(), kServerFrame)));
     UpdateDebugDraw(subsystem);
+    UpdateSession(subsystem);
 
     // Queued steps go to the plugin one at a time; it clears the request
     // once it has advanced that frame.
