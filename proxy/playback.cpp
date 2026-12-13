@@ -22,6 +22,9 @@ std::atomic<bool> g_active{ false };
 std::atomic<int> g_end{ -1 };    // the movie's last frame
 std::atomic<int> g_frame{ -1 };  // the last frame the server played back
 std::atomic<int> g_branchTarget{ -1 };  // playing the branch to this state, or -1 (the movie)
+std::atomic<int> g_seekTarget{ -1 };    // SeekTo: step to this frame once the state loads
+std::atomic<ULONGLONG> g_seekAt{ 0 };
+constexpr ULONGLONG kSeekTimeoutMs = 10000;  // a load that never happened doesn't step later
 
 SRWLOCK g_noteLock = SRWLOCK_INIT;
 char g_note[160] = "";  // shown in read-only while not playing
@@ -65,6 +68,63 @@ void PlayBranch(int target)
     SetNote("Loading state %d to play the branch to state %d...", start + 1, target + 1);
     project::Select(start);
     states::RequestLoad(start);
+}
+
+void BeforeEdit()
+{
+    if (!project::ReadOnly())
+        SetReadOnly(true);
+    if (project::PlayingBranch())
+    {
+        g_active = false;
+        SetNote("Read-only: stopped playing the branch to edit the movie");
+    }
+    if (!g_active && project::OnMovie())
+    {
+        int frame = project::TimelineFrame();
+        int end = project::PlaybackFrames() - 1;
+        if (frame >= 0 && end > frame)
+        {
+            g_end = end;
+            g_frame = frame;
+            g_active = true;
+        }
+    }
+}
+
+void AfterEdit()
+{
+    if (g_active && !project::PlayingBranch())
+        g_end = project::PlaybackFrames() - 1;
+}
+
+void SeekTo(int frame)
+{
+    const char* why = nullptr;
+    if (!TasMatchRunning(&why))
+    {
+        SetNote("Can't go to frame %d: %s", frame, why);
+        return;
+    }
+    int stateFrame = -1;
+    int start = project::SeekStart(frame, &stateFrame);
+    if (start < 0)
+    {
+        SetNote("Can't go to frame %d: no save state on the movie at or before it", frame);
+        return;
+    }
+    SetReadOnly(true);
+    TasPause();
+    g_seekTarget = frame;
+    g_seekAt = GetTickCount64();
+    SetNote("Going to frame %d: loading state %d (frame %d)...", frame, start + 1, stateFrame);
+    project::Select(start);
+    states::RequestLoad(start);
+}
+
+int SeekTarget()
+{
+    return g_seekTarget;
 }
 
 void ToggleMode()
@@ -127,6 +187,14 @@ bool Apply(int matchFrame, int player, uint8_t* bytes, uint64_t bits, bool autho
 
 void OnStateLoaded(int matchFrame)
 {
+    // A seek steps on from the loaded state to its frame (paused, so it
+    // stops there).
+    int seek = g_seekTarget.exchange(-1);
+    if (seek >= 0 && GetTickCount64() - g_seekAt < kSeekTimeoutMs && seek > matchFrame)
+    {
+        TasStep(seek - matchFrame);
+        TasLog("playback: going to frame %d: stepping %d frames from %d", seek, seek - matchFrame, matchFrame);
+    }
     if (!project::ReadOnly())
     {
         g_active = false;
@@ -150,6 +218,7 @@ void OnStateLoaded(int matchFrame)
 void OnNewMatch()
 {
     g_active = false;
+    g_seekTarget = -1;
     if (project::ReadOnly())
         SetNote("Read-only: load a state to play the movie from it");
 }

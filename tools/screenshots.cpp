@@ -33,11 +33,44 @@ BOOL GetClientRect(HWND, RECT* r)
 #include <string>
 #include <vector>
 
-// --- Stubs for what overlay.cpp links against ------------------------------
+// --- Stubs for what overlay.cpp and pianoroll.cpp link against -------------
 namespace
 {
 std::vector<project::TreeNode> g_tree;
 int g_hitboxes = 1;
+constexpr int kMovieFrames = 4231;
+constexpr int kCurrentFrame = 145;
+
+// A made-up movie for the piano roll: a short hop, an aerial, a strong and
+// a shield around the current frame.
+void SampleInput(int frame, int player, uint8_t* out)
+{
+    using namespace inputs;
+    memset(out, 0, 32);
+    auto between = [&](int a, int b) { return frame >= a && frame <= b; };
+    if (player == 1)
+    {
+        if (between(130, 160))
+            PutLeftStick(out, -64, 0);
+        if (between(150, 152))
+            SetToggle(out, kShieldIndex, true);
+        return;
+    }
+    int x = 0, y = 0;
+    if (between(100, 141)) x = 127;
+    if (between(142, 146)) { x = 100; y = 40; }
+    if (between(147, 152)) x = 127;
+    if (between(153, 156)) { x = 0; y = -127; }
+    PutLeftStick(out, x, y);
+    if (between(139, 141)) SetToggle(out, 0, true);  // Jump
+    if (between(143, 146)) SetToggle(out, 1, true);  // Attack
+    if (between(148, 150)) SetToggle(out, 3, true);  // Strong
+    if (between(149, 150)) SetToggle(out, kFlickToggle, true);
+    if (between(154, 155)) SetToggle(out, kFlickToggle, true);
+    if (between(157, 159)) SetToggle(out, kShieldIndex, true);
+    if (between(160, 161)) SetToggle(out, 6, true);  // Grab
+    if (between(158, 159)) { PutAxis(out, kRightX, 0); PutAxis(out, kRightY, 127); }
+}
 }  // namespace
 namespace project
 {
@@ -53,6 +86,23 @@ int Selected() { return 21; }
 void Select(int) {}
 bool ReadOnly() { return false; }
 std::vector<TreeNode> StateTree() { return g_tree; }
+int MovieFrames() { return kMovieFrames; }
+uint64_t MovieVersion() { return 1; }
+bool MovieInput(int frame, int player, uint8_t* out, size_t, uint64_t* bits)
+{
+    if (frame < 0 || frame >= kMovieFrames || player < 0 || player > 1)
+        return false;
+    SampleInput(frame, player, out);
+    *bits = 147;
+    return true;
+}
+bool EditableInput(int frame, int player, uint8_t* out, size_t size, uint64_t* bits)
+{
+    return MovieInput(frame, player, out, size, bits);
+}
+bool EditMovie(int, int, const uint8_t*, uint64_t) { return true; }
+int SeekStart(int, int*) { return -1; }
+int TimelineFrame() { return kCurrentFrame; }
 }  // namespace project
 namespace states
 {
@@ -73,6 +123,10 @@ void ToggleMode() {}
 void PlayBranch(int) {}
 bool Active() { return false; }
 void Describe(char* out, size_t size) { snprintf(out, size, "Read+write: recording the movie"); }
+void BeforeEdit() {}
+void AfterEdit() {}
+void SeekTo(int) {}
+int SeekTarget() { return -1; }
 }  // namespace playback
 void display::SetHitboxes(bool shown) { g_hitboxes = shown ? 1 : 0; }
 int display::Hitboxes() { return g_hitboxes; }
@@ -303,13 +357,27 @@ int wmain(int argc, wchar_t** argv)
     // Settings, partway through giving "Hitboxes on/off" a key.
     g_settingsOpen = true;
     hotkeys::StartCapture(hotkeys::kToggleHitboxes);
-    Shot settings = Render(kSettingsPanel, 300, 384, [](HWND window) { PaintSettings(window); });
+    Shot settings = Render(kSettingsPanel, 300, 410, [](HWND window) { PaintSettings(window); });
     hotkeys::CancelCapture();
+    // The piano roll, with frames 147-152 selected (clicked like a user would:
+    // a paint first lays it out).
+    auto roll = [](HWND window) { PaintPianoRoll(window); };
+    Shot pianoRoll = Render(kPianoRollPanel, 520, 560, roll);
+    {
+        float u = g_scale;
+        int rows = (560 - 132 - 74) / 18, top = kCurrentFrame - rows / 3;
+        auto rowY = [&](int frame) { return static_cast<int>((74 + (frame - top) * 18 + 9) * u); };
+        pianoroll::MouseDown(static_cast<int>(40 * u), rowY(147), false, false, false);
+        pianoroll::MouseDown(static_cast<int>(40 * u), rowY(152), false, false, true);
+        DeleteObject(pianoRoll.bitmap);
+        pianoRoll = Render(kPianoRollPanel, 520, 560, roll);
+    }
 
     SavePng(player1.bitmap, out + L"\\player.png");
     SavePng(statesPanel.bitmap, out + L"\\states.png");
     SavePng(branches.bitmap, out + L"\\timeline.png");
     SavePng(settings.bitmap, out + L"\\settings.png");
+    SavePng(pianoRoll.bitmap, out + L"\\pianoroll.png");
 
     // Every panel together, as F1 shows them.
     const int pad = 36, gap = 24;

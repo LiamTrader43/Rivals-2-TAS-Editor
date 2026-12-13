@@ -23,6 +23,8 @@ void Start();
 
 // Shows or hides every panel.
 void Toggle();
+// Shows/hides the piano roll panel (with the overlay).
+void TogglePianoRoll();
 
 // True while the panels are shown (that player's panel then also displays
 // their real input).

@@ -15,6 +15,8 @@
 
 #include "display.h"
 #include "hotkeys.h"
+#include "inputs.h"
+#include "pianoroll.h"
 #include "playback.h"
 #include "project.h"
 #include "states.h"
@@ -33,94 +35,8 @@ namespace overlay
 namespace
 {
 
-// --------------------------------------------------------------------------
-// Player input layout (decoded from captures; see docs/NOTES.md). Bits are
-// numbered LSB-first within each byte of the sampled input.
-// --------------------------------------------------------------------------
-
-struct Action
-{
-    const char* label;
-    int bit;
-};
-
-constexpr Action kActions[] = {
-    { "Jump", 76 },   { "Attack", 79 }, { "Special", 82 }, { "Strong", 81 },   { "Shield", 86 },
-    { "Parry", 73 },  { "Grab", 75 },   { "Taunt 1", 93 }, { "Taunt 2", 95 },
-};
-constexpr int kActionCount = sizeof(kActions) / sizeof(kActions[0]);
-constexpr int kShieldIndex = 4;
-constexpr int kFlickToggle = kActionCount;  // "Flick": hard stick direction
-constexpr int kToggleCount = kActionCount + 1;
-
-constexpr int kBitRightHard = 72;
-constexpr int kBitLeftHard = 74;
-constexpr int kBitDownHard = 78;
-constexpr int kBitUpHard = 92;
-constexpr int kActionBitsBegin = 72;
-constexpr int kActionBitsEnd = 96;  // control settings start here; never touched
-
-uint32_t GetBits(const uint8_t* bytes, int start, int width)
-{
-    uint32_t value = 0;
-    for (int i = 0; i < width; ++i)
-        value |= static_cast<uint32_t>((bytes[(start + i) / 8] >> ((start + i) % 8)) & 1) << i;
-    return value;
-}
-
-void PutBits(uint8_t* bytes, int start, int width, uint32_t value)
-{
-    for (int i = 0; i < width; ++i)
-    {
-        int k = start + i;
-        uint8_t mask = static_cast<uint8_t>(1u << (k % 8));
-        bytes[k / 8] = static_cast<uint8_t>(((value >> i) & 1) ? (bytes[k / 8] | mask) : (bytes[k / 8] & ~mask));
-    }
-}
-
-// The first 72 bits are eight analog axes, 9 bits each in stream order (the
-// bitwriter is MSB-first): a zero bit, a sign bit (1 = positive or zero),
-// then a 7-bit magnitude. -127..127. Re-encodes every captured controller
-// sample exactly.
-enum Axis
-{
-    kLeftX = 0,
-    kLeftY = 1,     // up = +
-    kRightX = 2,    // the right stick: the game applies the player's
-    kRightY = 3,    // right-stick setting (aerials, strongs, ...) itself
-    kLeftTrigger = 4,
-    kRightTrigger = 5,
-    kLeftXCopy = 6,  // the left stick again
-    kLeftYCopy = 7,
-    kAxisCount = 8,
-};
-constexpr int kAxisBits = 9;
-
-int GetAxis(const uint8_t* bytes, int axis)
-{
-    uint32_t field = 0;
-    for (int i = 0; i < kAxisBits; ++i)
-    {
-        int k = axis * kAxisBits + i;
-        field = (field << 1) | ((bytes[k / 8] >> (7 - k % 8)) & 1);
-    }
-    int magnitude = static_cast<int>(field & 0x7f);
-    return (field & 0x80) ? magnitude : -magnitude;
-}
-
-void PutAxis(uint8_t* bytes, int axis, int value)
-{
-    if (value > 127) value = 127;
-    if (value < -127) value = -127;
-    uint32_t field = (value >= 0 ? 0x80u : 0u) | static_cast<uint32_t>(value < 0 ? -value : value);
-    for (int i = 0; i < kAxisBits; ++i)
-    {
-        int k = axis * kAxisBits + i;
-        uint8_t mask = static_cast<uint8_t>(0x80u >> (k % 8));
-        bool set = (field >> (kAxisBits - 1 - i)) & 1;
-        bytes[k / 8] = static_cast<uint8_t>(set ? (bytes[k / 8] | mask) : (bytes[k / 8] & ~mask));
-    }
-}
+// The player input layout (inputs.h).
+using namespace inputs;
 
 // --------------------------------------------------------------------------
 // State shared with the game thread
@@ -142,6 +58,7 @@ PlayerInput g_players[kPlayers];
 
 std::atomic<bool> g_shown{ false };  // every panel (F1)
 std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Save states & file
+std::atomic<bool> g_pianoRollOpen{ false };  // the piano roll (its button or hotkey)
 
 std::atomic<bool> g_paused{ false };
 std::atomic<bool> g_gameAdvance{ false };
@@ -162,6 +79,7 @@ enum PanelId
     kStatesPanel,
     kBranchesPanel,
     kSettingsPanel,
+    kPianoRollPanel,
     kPanelCount
 };
 
@@ -181,10 +99,11 @@ Panel g_panels[kPanelCount] = {
     { "player2", 300, 398, true },
     { "states", 300, 316, true },
     { "branches", 360, 430, false },
-    { "settings", 300, 384, true },
+    { "settings", 300, 410, true },
+    { "pianoroll", 520, 560, false },
 };
 int g_order[kPanelCount] = { kPlayer1Panel, kPlayer2Panel, kStatesPanel, kBranchesPanel,
-                             kSettingsPanel };  // back to front
+                             kSettingsPanel, kPianoRollPanel };  // back to front
 
 // Moving or resizing a panel by its title bar or grip.
 struct ChromeDrag
@@ -234,7 +153,8 @@ Box ToggleBox(int i)
 
 // Save states & file panel
 constexpr Box kHitboxes{ 12, 50, 136, 22 };
-constexpr Box kSettings{ 152, 50, 136, 22 };
+constexpr Box kPianoRoll{ 152, 50, 66, 22 };
+constexpr Box kSettings{ 222, 50, 66, 22 };
 constexpr Box kProjectNew{ 12, 102, 66, 22 };
 constexpr Box kProjectOpen{ 82, 102, 66, 22 };
 constexpr Box kProjectSave{ 152, 102, 66, 22 };
@@ -346,10 +266,13 @@ void ClampSize(Panel& panel)
     }
     else
     {
-        if (panel.w < kMinBranchesW)
-            panel.w = kMinBranchesW;
-        if (panel.h < kMinBranchesH)
-            panel.h = kMinBranchesH;
+        bool roll = &panel == &g_panels[kPianoRollPanel];
+        int minW = roll ? pianoroll::kMinWidth : kMinBranchesW;
+        int minH = roll ? pianoroll::kMinHeight : kMinBranchesH;
+        if (panel.w < minW)
+            panel.w = minW;
+        if (panel.h < minH)
+            panel.h = minH;
     }
 }
 
@@ -695,6 +618,7 @@ void PaintPanel(HWND window, const char* title, const char* right, COLORREF righ
 // --------------------------------------------------------------------------
 
 void Layout();
+void TogglePianoRollPanel();
 
 bool CommonMessage(HWND window, UINT message, WPARAM, LPARAM lParam, LRESULT* result)
 {
@@ -968,6 +892,7 @@ void PaintStates(HWND window)
         int hitboxes = display::Hitboxes();
         Button(dc, kHitboxes, hitboxes < 0 ? "Hitboxes (no match)" : hitboxes ? "Hitboxes: on" : "Hitboxes: off",
                hitboxes == 1);
+        Button(dc, kPianoRoll, "Piano roll", g_pianoRollOpen);
         Button(dc, kSettings, "Settings", g_settingsOpen);
 
         // Project
@@ -1101,6 +1026,8 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
         if (kHitboxes.Contains(lx, ly))
             display::SetHitboxes(display::Hitboxes() != 1);
+        else if (kPianoRoll.Contains(lx, ly))
+            TogglePianoRollPanel();
         else if (kSettings.Contains(lx, ly))
         {
             g_settingsOpen = !g_settingsOpen;
@@ -1136,6 +1063,90 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         else if (kMode.Contains(lx, ly))
             playback::ToggleMode();
         InvalidateAll();
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// Piano roll panel: the movie as a grid (pianoroll.cpp draws it and handles
+// its clicks).
+// --------------------------------------------------------------------------
+
+void TogglePianoRollPanel()
+{
+    g_pianoRollOpen = !g_pianoRollOpen;
+    if (g_pianoRollOpen && g_panels[kPianoRollPanel].window)
+        BringToFront(g_panels[kPianoRollPanel]);
+}
+
+void PaintPianoRoll(HWND window)
+{
+    Panel& panel = PanelOf(window);
+    g_unit = Unit(panel);
+    PAINTSTRUCT ps;
+    HDC screen = BeginPaint(window, &ps);
+    RECT client;
+    GetClientRect(window, &client);
+    int width = client.right, height = client.bottom;
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    if (panel.collapsed)
+        Fill(dc, { 0, 0, width, height }, kBackground);
+    else
+        pianoroll::Paint(dc, width, height, g_scale);
+    char right[96];
+    pianoroll::Describe(right, sizeof(right));
+    DrawChrome(dc, width, height, panel, "Piano roll", right, kDim);
+    BitBlt(screen, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    EndPaint(window, &ps);
+}
+
+LRESULT CALLBACK PianoRollProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    int x = static_cast<short>(LOWORD(lParam)), y = static_cast<short>(HIWORD(lParam));
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintPianoRoll(window);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    {
+        // The panel never has focus, so ask the keyboard directly.
+        bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (pianoroll::MouseDown(x, y, message == WM_RBUTTONDOWN, message == WM_LBUTTONDBLCLK, shift))
+            SetCapture(window);
+        InvalidateAll();
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (GetCapture() == window)
+        {
+            pianoroll::MouseMove(x, y);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        pianoroll::MouseUp();
+        if (GetCapture() == window)
+            ReleaseCapture();
+        InvalidateAll();
+        return 0;
+    case WM_CAPTURECHANGED:
+        pianoroll::MouseUp();
+        return 0;
+    case WM_MOUSEWHEEL:
+        pianoroll::Wheel(GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA);
+        InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
@@ -1289,7 +1300,7 @@ void Layout()
         const Panel& panel = g_panels[id];
         if (!panel.window)
             continue;
-        if (id == kSettingsPanel && !g_settingsOpen)
+        if ((id == kSettingsPanel && !g_settingsOpen) || (id == kPianoRollPanel && !g_pianoRollOpen))
         {
             if (IsWindowVisible(panel.window))
                 ShowWindow(panel.window, SW_HIDE);
@@ -1297,7 +1308,7 @@ void Layout()
         }
         Place(panel);
         // The branches panel draws GDI+ antialiased; 5 times a second is plenty.
-        if (id != kBranchesPanel || g_timelineTicks % 4 == 0)
+        if ((id != kBranchesPanel && id != kPianoRollPanel) || g_timelineTicks % (id == kBranchesPanel ? 4 : 2) == 0)
             InvalidateRect(panel.window, nullptr, FALSE);
     }
 }
@@ -1537,6 +1548,7 @@ DWORD WINAPI WindowThread(LPVOID)
     RegisterPanelClass(L"Rivals2TasStates", StatesProc);
     RegisterPanelClass(L"Rivals2TasTimeline", TimelineProc);
     RegisterPanelClass(L"Rivals2TasSettings", SettingsProc);
+    RegisterPanelClass(L"Rivals2TasPianoRoll", PianoRollProc);
 
     if (!CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 1", kPlayer1Panel))
         return 1;
@@ -1544,6 +1556,7 @@ DWORD WINAPI WindowThread(LPVOID)
     CreatePanel(L"Rivals2TasStates", L"Rivals 2 TAS - Save states & file", kStatesPanel);
     CreatePanel(L"Rivals2TasTimeline", L"Rivals 2 TAS - Branches", kBranchesPanel);
     CreatePanel(L"Rivals2TasSettings", L"Rivals 2 TAS - Settings", kSettingsPanel);
+    CreatePanel(L"Rivals2TasPianoRoll", L"Rivals 2 TAS - Piano roll", kPianoRollPanel);
     SetTimer(g_panels[kPlayer1Panel].window, 1, 50, nullptr);  // Layout()
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -1560,6 +1573,12 @@ void Start()
 {
     if (HANDLE thread = CreateThread(nullptr, 0, WindowThread, nullptr, 0, nullptr))
         CloseHandle(thread);
+}
+
+void TogglePianoRoll()
+{
+    // From the hotkey thread: Layout() shows or hides it.
+    g_pianoRollOpen = !g_pianoRollOpen;
 }
 
 void Toggle()

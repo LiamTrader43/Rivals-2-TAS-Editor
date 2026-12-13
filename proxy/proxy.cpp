@@ -968,6 +968,9 @@ void OnHotkey(hotkeys::Action action)
     case hotkeys::kToggleHitboxes:
         display::SetHitboxes(display::Hitboxes() != 1);
         break;
+    case hotkeys::kTogglePianoRoll:
+        overlay::TogglePianoRoll();
+        break;
     default:
         break;
     }
@@ -1059,6 +1062,17 @@ void* TasRealExport(const char* name)
 uintptr_t TasGameBase()
 {
     return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+}
+
+void TasPause()
+{
+    Pause();
+}
+
+void TasStep(int frames)
+{
+    if (frames > 0)
+        Step(frames);
 }
 
 bool TasMatchRunning(const char** why)

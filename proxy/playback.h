@@ -30,6 +30,19 @@ void ToggleMode();
 // movie is left alone. See project::PrepareBranch.
 void PlayBranch(int target);
 bool Active();  // replacing inputs now
+
+// Piano roll (overlay thread).
+// Before editing the movie: read-only (recording would overwrite the edits),
+// no branch playing, and if the match is on the movie, keep playing it from
+// the current frame so edits ahead of it take effect as it gets there.
+void BeforeEdit();
+// After editing: playback runs to the movie's (maybe new) end.
+void AfterEdit();
+// Goes to `frame`: pauses, loads the latest save state on the movie at or
+// before it (read-only) and steps the movie forward to `frame`.
+void SeekTo(int frame);
+// The frame a seek is heading to, or -1.
+int SeekTarget();
 // For the overlay: the mode and what it's doing, e.g. "Read-only: playing
 // frame 1520 / 4000".
 void Describe(char* out, size_t size);

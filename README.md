@@ -20,6 +20,7 @@
   <a href="#your-first-tas">Your first TAS</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#the-overlay">The overlay</a> ·
+  <a href="#piano-roll">Piano roll</a> ·
   <a href="#projects">Projects</a> ·
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
@@ -47,6 +48,7 @@
 | 📦 **Projects (`.r2m`)** | One file per TAS (movie, states and mode) that saves itself. |
 | 🟧 **Hitboxes in any local match** | Training mode's "Show hitboxes", in versus too. |
 | 🪟 **ImGui-style panels** | Move, collapse and resize them; your layout is remembered. |
+| 🎹 **Piano roll** | Every frame's inputs as a grid: flip buttons, paint them over many frames, set sticks, and jump to any frame to see the result. |
 | ⚙️ **Your own hotkeys** | Rebind every action (with Ctrl/Shift/Alt combos) in the Settings panel. |
 | 🖥️ **Command-line controller** | Script steps, loads and playback from `tools\tas.cmd`. |
 
@@ -148,6 +150,7 @@ them can be changed in [Settings](#settings).
 | <kbd>Num1</kbd> / <kbd>Num3</kbd> | Select the previous / next state |
 | <kbd>Num4</kbd> | Switch between read-only and read+write |
 | <kbd>F1</kbd> | Show/hide the overlay (all panels) |
+| <kbd>F2</kbd> | Show/hide the piano roll |
 | *(none)* | Hitboxes on/off |
 
 <a id="the-overlay"></a>
@@ -177,7 +180,7 @@ hotkeys keep working.
     </td>
     <td valign="top">
       <b>Save states &amp; file</b><br>
-      <b>Hitboxes</b> on/off, <b>Settings</b>, the project (New, Open,
+      <b>Hitboxes</b> on/off, <b>Piano roll</b>, <b>Settings</b>, the project (New, Open,
       Save, Save as), the save states (<code>&lt;</code> <code>&gt;</code> to
       pick, New, Load), the read-only/read+write switch, and status
       messages.
@@ -212,6 +215,45 @@ hotkeys keep working.
 
 Panel positions are remembered between sessions, relative to the game
 window. **Reset layout** (in Settings) puts them back to the default.
+
+<a id="piano-roll"></a>
+
+### 🎹 Piano roll
+
+<p align="center">
+  <img src="docs/pianoroll.png" alt="The piano roll: one row per frame, a column per button, the sticks, and the stick pads for the selected frames" width="520">
+</p>
+
+The movie as a grid, the way NES TAS tools show it: one row per frame, a
+column per button (Jump, Attack, Special, Strong, Shield, Parry, Grab,
+Taunt 1, Taunt 2, Flick) and each frame's left and right stick. Open it
+with **Piano roll** in the Save states & file panel or <kbd>F2</kbd>.
+**P1** / **P2** switches between the players.
+
+- **Flip a button:** click its cell. **Paint:** keep the button held and
+  drag down (or up) the column to set it on every frame you pass over.
+- **Sticks:** click a frame number to select it (Shift+click for a range),
+  then drag the left or right pad under the grid to set those frames'
+  stick. Right-click a pad, or a stick cell, to center it.
+- **Go to a frame:** double-click its number (or select it and click
+  **Go to**). The tool pauses, loads the nearest save state before that
+  frame and replays the movie up to it, so you land on that frame and see
+  exactly what your edits do. It replays at normal speed, so a save state
+  close before the frame makes it quicker.
+- **Past the end:** the rows after the movie are empty; editing one makes
+  the movie longer (the new frames start with nothing pressed).
+- The **orange row** is the frame the game is on; **orange dots** mark
+  save states on the movie (grey: states on another branch). **Follow**
+  keeps the current frame in view.
+
+> [!TIP]
+> Editing switches to **read-only** if you were recording, so the game
+> plays your edits instead of recording over them. If the game is playing
+> the movie, an edit to a later frame takes effect when it gets there.
+
+> [!NOTE]
+> Flick sets the hard-direction bit for the way the stick points, so it
+> needs the stick at an edge on that frame.
 
 <a id="settings"></a>
 
@@ -449,7 +491,10 @@ That's the online block. Restart the game without the tool to play online.
 - [x] Projects, branches, re-recording and input panels
 - [x] Hitboxes in any local match
 - [x] Customizable hotkeys
-- [ ] Input piano roll
+- [x] Piano roll: edit every frame's inputs and go to any frame
+- [ ] Piano roll: automatic save states while playing, for near-instant seeking
+- [ ] Fast-forward while seeking
+- [ ] Mark frames where a replay stopped matching (desync detection)
 
 ## 🔧 How it works
 

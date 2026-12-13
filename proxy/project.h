@@ -101,6 +101,25 @@ void SetReadOnly(bool readOnly);  // read+write while on the movie: the movie co
 int MovieFrames();
 bool MovieInput(int matchFrame, int player, uint8_t* out, size_t size, uint64_t* bits);
 
+// Piano roll editing.
+// Bumped whenever the movie changes (recording, edits, loads, projects).
+uint64_t MovieVersion();
+// One player's input on a movie frame, to edit: the movie's, or past its
+// end a neutral input (no buttons, sticks at rest) shaped like that player's
+// input on the last frame. False if there's nothing to go on (an empty movie,
+// or a player with no input there).
+bool EditableInput(int frame, int player, uint8_t* out, size_t size, uint64_t* bits);
+// Writes one player's input on one frame and keeps the frames after it
+// (recording drops them; editing doesn't). A frame past the end extends the
+// movie with neutral frames. If the current match has already played that
+// frame with other inputs, it's no longer on the movie's timeline.
+bool EditMovie(int frame, int player, const uint8_t* bytes, uint64_t bits);
+// The latest save state on the movie's timeline at or before `frame` (its
+// frame in *stateFrame), or -1: where to load from to replay up to `frame`.
+int SeekStart(int frame, int* stateFrame);
+// The last frame the current match has played (its timeline), or -1.
+int TimelineFrame();
+
 // Playing one branch: the inputs saved in state `target`, from an earlier
 // state on its branch (`start`: the selected state if it's on the way,
 // else the branch's first state). The movie is left alone. Call in

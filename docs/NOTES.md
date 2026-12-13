@@ -427,6 +427,31 @@ focus from the game, and the 50 ms layout timer then keeps each panel at its
 offset from the game window's client corner. Positions and sizes are in
 DPI-independent units.
 
+**Piano roll** (`proxy/pianoroll.cpp`, hosted by the overlay like the
+branches view). It edits the project's movie directly: `project::EditMovie`
+sets one player's input on one frame and, unlike recording (`Put`), keeps
+the frames after it; a frame past the end extends the movie with neutral
+frames (the last frame's input with `inputs::Neutralize`: no action bits,
+axes at rest, control-settings bits kept). Editing first calls
+`playback::BeforeEdit`: read+write switches to read-only (recording would
+truncate the movie at the current frame and drop the edits), a branch
+playing stops, and if the match is on the movie, playback restarts from the
+current frame so edits ahead of it are played. An edit to a frame the match
+has already played takes the match off the movie's timeline.
+
+**Going to a frame** (`playback::SeekTo`): `project::SeekStart` finds the
+latest state at or before the frame whose saved inputs are a prefix of the
+movie (the same encoded-bytes check as the branch tree, so states after an
+edit drop out). The tool pauses, loads that state in read-only and, when
+`LoadState` runs, queues `frame - stateFrame` steps on the game's frame
+advance (`TasStep`), one per rendered frame: the movie replays to the frame
+and stops there. Not done yet: automatic states while playing (for short
+seeks), fast-forward (SnapNet's server can run up to 10 ticks per call), and
+comparing a replay's state bytes with a saved state's to mark desyncs.
+
+The input layout helpers (`GetAxis`, `PutAxis`, the action bits) moved to
+`proxy/inputs.h` so the overlay, the piano roll and the project share them.
+
 **Hotkeys** (`proxy/hotkeys.cpp`) are polled with `GetAsyncKeyState` every
 2 ms on their own thread, only while a game window is in front, and fire
 when the key goes down with exactly the binding's Ctrl/Shift/Alt. Because

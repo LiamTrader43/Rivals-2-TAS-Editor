@@ -33,6 +33,7 @@ const ActionInfo kActions[kActionCount] = {
     { "toggle_mode", "Read-only on/off", { VK_NUMPAD4, 0 } },
     { "toggle_overlay", "Show/hide panels", { VK_F1, 0 } },
     { "toggle_hitboxes", "Hitboxes on/off", { 0, 0 } },
+    { "toggle_piano_roll", "Piano roll", { VK_F2, 0 } },
 };
 
 // key | mods << 16

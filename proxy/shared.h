@@ -34,6 +34,11 @@ constexpr uint32_t kTasGameBuild = 0x2a71c276;
 // True if the running game is kTasGameBuild. Logs a mismatch once.
 bool TasGameBuildKnown();
 
+// Frame control, from any thread: pause (the game's own frame advance when
+// available), then step `frames` frames one per rendered frame.
+void TasPause();
+void TasStep(int frames);
+
 // True while a match is actually being played: not on a menu, in character
 // or stage select, while the match loads or on results. Otherwise false,
 // with a reason for the player.

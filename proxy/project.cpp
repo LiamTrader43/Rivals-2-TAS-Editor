@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "inputs.h"
 #include "shared.h"
 
 namespace project
@@ -992,6 +993,91 @@ bool MovieInput(int matchFrame, int player, uint8_t* out, size_t size, uint64_t*
     memcpy(out, input.data, bytes);
     *bits = input.bits;
     return true;
+}
+
+uint64_t MovieVersion()
+{
+    Lock lock;
+    return g_movieVersion;
+}
+
+bool EditableInput(int frame, int player, uint8_t* out, size_t size, uint64_t* bits)
+{
+    Lock lock;
+    const InputLog& movie = g_project.movie;
+    if (frame < 0 || frame >= kMaxFrames || player < 0 || player >= kPlayers || movie.empty())
+        return false;
+    bool past = frame >= static_cast<int>(movie.size());
+    const PlayerInput& input = (past ? movie.back() : movie[frame]).players[player];
+    size_t bytes = (input.bits + 7) / 8;
+    if (!input.bits || bytes > size)
+        return false;
+    memcpy(out, input.data, bytes);
+    if (past)
+        inputs::Neutralize(out);
+    *bits = input.bits;
+    return true;
+}
+
+bool EditMovie(int frame, int player, const uint8_t* bytes, uint64_t bits)
+{
+    if (frame < 0 || frame >= kMaxFrames || player < 0 || player >= kPlayers || bits == 0 || bits > kInputBytes * 8)
+        return false;
+    PlayerInput input;
+    input.bits = static_cast<uint16_t>(bits);
+    memcpy(input.data, bytes, (input.bits + 7) / 8);
+
+    Lock lock;
+    InputLog& movie = g_project.movie;
+    if (movie.empty())
+        return false;
+    while (static_cast<int>(movie.size()) <= frame)
+    {
+        FrameInput next = movie.back();
+        for (PlayerInput& p : next.players)
+            if (p.bits)
+                inputs::Neutralize(p.data);
+        movie.push_back(next);
+    }
+    if (Same(movie[frame].players[player], input))
+        return true;
+    movie[frame].players[player] = input;
+    g_dirty = true;
+    ++g_movieVersion;
+    // The match already played this frame with what was there before.
+    if (g_onMovie && frame < static_cast<int>(g_timeline.size()) &&
+        !Same(g_timeline[frame].players[player], input))
+        g_onMovie = false;
+    return true;
+}
+
+int SeekStart(int frame, int* stateFrame)
+{
+    static constexpr size_t kHeader = 5;  // see StateTree
+    Lock lock;
+    std::vector<uint8_t> movie = EncodeLog(g_project.movie, g_project.movie.size());
+    int best = -1;
+    for (size_t i = 0; i < g_project.states.size(); ++i)
+    {
+        const State& state = g_project.states[i];
+        if (state.inputs.empty() || state.frame < 0 || state.frame > frame ||
+            static_cast<size_t>(state.frame) >= g_project.movie.size())
+            continue;
+        if (best >= 0 && g_project.states[best].frame >= state.frame)
+            continue;
+        if (state.inputs.size() >= kHeader && movie.size() >= state.inputs.size() &&
+            memcmp(state.inputs.data() + kHeader, movie.data() + kHeader, state.inputs.size() - kHeader) == 0)
+            best = static_cast<int>(i);
+    }
+    if (best >= 0)
+        *stateFrame = g_project.states[best].frame;
+    return best;
+}
+
+int TimelineFrame()
+{
+    Lock lock;
+    return static_cast<int>(g_timeline.size()) - 1;
 }
 
 bool WritingMovie()

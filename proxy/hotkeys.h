@@ -19,6 +19,7 @@ enum Action
     kToggleMode,     // read-only <-> read+write
     kToggleOverlay,  // show/hide every panel
     kToggleHitboxes,
+    kTogglePianoRoll,
     kActionCount
 };
 
