@@ -278,6 +278,15 @@ int wmain(int argc, wchar_t** argv)
     p2.toggles = (1u << 4) | (1u << kFlickToggle);  // Shield + Flick: a roll
     p2.liveBits = kActionBitsEnd;
 
+    // Default hotkeys: point hotkeys.ini's folder somewhere empty so the
+    // user's own settings aren't read (or written).
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    std::wstring sandbox = std::wstring(temp) + L"Rivals2TasScreenshots";
+    CreateDirectoryW(sandbox.c_str(), nullptr);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", sandbox.c_str());
+    hotkeys::Load();
+
     timeline::Startup();
     g_scale = 1.5f;
 
@@ -291,10 +300,16 @@ int wmain(int argc, wchar_t** argv)
     Shot player2 = Render(kPlayer2Panel, 300, 398, input(1));
     Shot statesPanel = Render(kStatesPanel, 300, 316, [](HWND window) { PaintStates(window); });
     Shot branches = Render(kBranchesPanel, 360, 430, [](HWND window) { PaintTimeline(window); });
+    // Settings, partway through giving "Hitboxes on/off" a key.
+    g_settingsOpen = true;
+    hotkeys::StartCapture(hotkeys::kToggleHitboxes);
+    Shot settings = Render(kSettingsPanel, 300, 384, [](HWND window) { PaintSettings(window); });
+    hotkeys::CancelCapture();
 
     SavePng(player1.bitmap, out + L"\\player.png");
     SavePng(statesPanel.bitmap, out + L"\\states.png");
     SavePng(branches.bitmap, out + L"\\timeline.png");
+    SavePng(settings.bitmap, out + L"\\settings.png");
 
     // Every panel together, as Num5 shows them.
     const int pad = 36, gap = 24;

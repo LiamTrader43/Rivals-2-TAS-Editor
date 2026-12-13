@@ -14,6 +14,7 @@
 #include <objbase.h>
 
 #include "display.h"
+#include "hotkeys.h"
 #include "playback.h"
 #include "project.h"
 #include "states.h"
@@ -140,6 +141,7 @@ struct PlayerInput
 PlayerInput g_players[kPlayers];
 
 std::atomic<bool> g_shown{ false };  // every panel (Num5)
+std::atomic<bool> g_settingsOpen{ false };  // the Settings panel, opened from Save states & file
 
 std::atomic<bool> g_paused{ false };
 std::atomic<bool> g_gameAdvance{ false };
@@ -159,6 +161,7 @@ enum PanelId
     kPlayer2Panel,
     kStatesPanel,
     kBranchesPanel,
+    kSettingsPanel,
     kPanelCount
 };
 
@@ -178,8 +181,10 @@ Panel g_panels[kPanelCount] = {
     { "player2", 300, 398, true },
     { "states", 300, 316, true },
     { "branches", 360, 430, false },
+    { "settings", 300, 384, true },
 };
-int g_order[kPanelCount] = { kPlayer1Panel, kPlayer2Panel, kStatesPanel, kBranchesPanel };  // back to front
+int g_order[kPanelCount] = { kPlayer1Panel, kPlayer2Panel, kStatesPanel, kBranchesPanel,
+                             kSettingsPanel };  // back to front
 
 // Moving or resizing a panel by its title bar or grip.
 struct ChromeDrag
@@ -229,7 +234,7 @@ Box ToggleBox(int i)
 
 // Save states & file panel
 constexpr Box kHitboxes{ 12, 50, 136, 22 };
-constexpr Box kResetLayout{ 152, 50, 136, 22 };
+constexpr Box kSettings{ 152, 50, 136, 22 };
 constexpr Box kProjectNew{ 12, 102, 66, 22 };
 constexpr Box kProjectOpen{ 82, 102, 66, 22 };
 constexpr Box kProjectSave{ 152, 102, 66, 22 };
@@ -240,6 +245,16 @@ constexpr Box kStateNext{ 260, 172, 28, 22 };
 constexpr Box kStateSave{ 12, 198, 136, 22 };
 constexpr Box kStateLoad{ 152, 198, 136, 22 };
 constexpr Box kMode{ 12, 224, 276, 22 };
+
+// Settings panel: a row per hotkey, then the reset buttons.
+constexpr int kHotkeyTop = 74, kHotkeyRow = 26;
+Box HotkeyBox(int i)
+{
+    return { 156, kHotkeyTop + i * kHotkeyRow, 132, 22 };
+}
+constexpr int kSettingsBottom = kHotkeyTop + hotkeys::kActionCount * kHotkeyRow;
+constexpr Box kResetHotkeys{ 12, kSettingsBottom + 24, 136, 22 };
+constexpr Box kResetLayout{ 152, kSettingsBottom + 24, 136, 22 };
 
 int S(int v)
 {
@@ -932,6 +947,20 @@ LRESULT CALLBACK InputProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
 // Save states & file panel: the project, its save states, the movie mode.
 // --------------------------------------------------------------------------
 
+// "New (Num7)", or just "New" when the action has no key.
+void WithKey(char* out, size_t size, const char* text, hotkeys::Action action)
+{
+    hotkeys::Binding binding = hotkeys::Get(action);
+    if (!binding.key)
+    {
+        snprintf(out, size, "%s", text);
+        return;
+    }
+    char key[48];
+    hotkeys::Describe(binding, key, sizeof(key));
+    snprintf(out, size, "%s (%s)", text, key);
+}
+
 void PaintStates(HWND window)
 {
     PaintPanel(window, "Save states & file", nullptr, kDim, [&](HDC dc) {
@@ -939,7 +968,7 @@ void PaintStates(HWND window)
         int hitboxes = display::Hitboxes();
         Button(dc, kHitboxes, hitboxes < 0 ? "Hitboxes (no match)" : hitboxes ? "Hitboxes: on" : "Hitboxes: off",
                hitboxes == 1);
-        Button(dc, kResetLayout, "Reset layout");
+        Button(dc, kSettings, "Settings", g_settingsOpen);
 
         // Project
         char project[200];
@@ -959,20 +988,23 @@ void PaintStates(HWND window)
         Text(dc, "Save states", { S(12), S(150), S(288), S(170) }, kText);
         Button(dc, kStatePrevious, "<");
         Button(dc, kStateNext, ">");
-        Button(dc, kStateSave, "New (Num7)");
-        Button(dc, kStateLoad, "Load (Num8)");
-        char label[128];
-        if (!states::Label(states::Selected(), label, sizeof(label)))
-            strcpy_s(label, "No save states yet");
+        char label[96];
+        WithKey(label, sizeof(label), "New", hotkeys::kSaveState);
+        Button(dc, kStateSave, label);
+        WithKey(label, sizeof(label), "Load", hotkeys::kLoadState);
+        Button(dc, kStateLoad, label);
+        char stateLabel[128];
+        if (!states::Label(states::Selected(), stateLabel, sizeof(stateLabel)))
+            strcpy_s(stateLabel, "No save states yet");
         RECT labelRect = R(kStateLabel);
         Frame(dc, labelRect, kBorder);
-        Text(dc, label, labelRect, kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        Text(dc, stateLabel, labelRect, kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         // Movie mode: read-only plays the movie from a loaded state; read+write
         // records it.
         bool readOnly = project::ReadOnly();
-        Button(dc, kMode,
-               readOnly ? "Read-only: loading plays the movie (Num4)" : "Read+write: loading re-records (Num4)",
-               readOnly);
+        WithKey(label, sizeof(label), readOnly ? "Read-only: loading plays the movie" : "Read+write: loading re-records",
+                hotkeys::kToggleMode);
+        Button(dc, kMode, label, readOnly);
 
         char message[160];
         states::LastMessage(message, sizeof(message));
@@ -982,7 +1014,10 @@ void PaintStates(HWND window)
         playback::Describe(playbackText, sizeof(playbackText));
         Text(dc, playbackText, { S(12), S(268), S(288), S(286) }, playback::Active() ? kAccent : kDim,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        Text(dc, "Num5: show/hide all panels", { S(12), S(290), S(288), S(310) }, kDim);
+        char key[48];
+        hotkeys::DescribeAction(hotkeys::kToggleOverlay, key, sizeof(key));
+        snprintf(label, sizeof(label), "%s: show/hide all panels", key);
+        Text(dc, label, { S(12), S(290), S(288), S(310) }, kDim);
     });
 }
 
@@ -1066,8 +1101,14 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDBLCLK:  // quick second click: a click like any other
         if (kHitboxes.Contains(lx, ly))
             display::SetHitboxes(display::Hitboxes() != 1);
-        else if (kResetLayout.Contains(lx, ly))
-            ResetLayout();
+        else if (kSettings.Contains(lx, ly))
+        {
+            g_settingsOpen = !g_settingsOpen;
+            if (!g_settingsOpen)
+                hotkeys::CancelCapture();
+            else if (g_panels[kSettingsPanel].window)
+                BringToFront(g_panels[kSettingsPanel]);
+        }
         else if (kProjectNew.Contains(lx, ly))
         {
             std::wstring path = AskSavePath(L"New TAS project");
@@ -1096,6 +1137,89 @@ LRESULT CALLBACK StatesProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             playback::ToggleMode();
         InvalidateAll();
         return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --------------------------------------------------------------------------
+// Settings panel: the hotkeys (click one, then press the new key) and the
+// layout reset.
+// --------------------------------------------------------------------------
+
+void PaintSettings(HWND window)
+{
+    PaintPanel(window, "Settings", nullptr, kDim, [&](HDC dc) {
+        Text(dc, "Hotkeys", { S(12), S(50), S(150), S(70) }, kText);
+        Text(dc, "click to change", { S(156), S(50), S(288), S(70) }, kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        int capturing = hotkeys::Capturing();
+        for (int i = 0; i < hotkeys::kActionCount; ++i)
+        {
+            auto action = static_cast<hotkeys::Action>(i);
+            Box box = HotkeyBox(i);
+            Text(dc, hotkeys::Label(action), { S(12), S(box.y), S(box.x - 4), S(box.y + box.h) }, kText,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            char key[48];
+            if (capturing == i)
+                snprintf(key, sizeof(key), "Press a key...");
+            else
+                hotkeys::DescribeAction(action, key, sizeof(key));
+            Button(dc, box, key, capturing == i);
+        }
+        Text(dc, "Right-click a key to clear it. Esc cancels.",
+             { S(12), S(kSettingsBottom), S(288), S(kSettingsBottom + 20) }, kDim);
+        Button(dc, kResetHotkeys, "Reset hotkeys");
+        Button(dc, kResetLayout, "Reset layout");
+        char message[160];
+        hotkeys::LastMessage(message, sizeof(message));
+        Text(dc, message, { S(12), S(kResetLayout.y + 26), S(288), S(kResetLayout.y + 46) }, kDim,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    });
+}
+
+LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT result;
+    if (CommonMessage(window, message, wParam, lParam, &result))
+        return result;
+    int lx = static_cast<int>(static_cast<short>(LOWORD(lParam)) / g_unit);
+    int ly = static_cast<int>(static_cast<short>(HIWORD(lParam)) / g_unit);
+    switch (message)
+    {
+    case WM_PAINT:
+        PaintSettings(window);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    {
+        bool right = message == WM_RBUTTONDOWN;
+        bool handled = false;
+        for (int i = 0; i < hotkeys::kActionCount && !handled; ++i)
+        {
+            if (!HotkeyBox(i).Contains(lx, ly))
+                continue;
+            handled = true;
+            auto action = static_cast<hotkeys::Action>(i);
+            if (right)
+            {
+                hotkeys::CancelCapture();
+                hotkeys::Clear(action);
+            }
+            else if (hotkeys::Capturing() == i)
+                hotkeys::CancelCapture();
+            else
+                hotkeys::StartCapture(action);
+        }
+        if (!handled && !right)
+        {
+            if (kResetHotkeys.Contains(lx, ly))
+                hotkeys::ResetDefaults();
+            else if (kResetLayout.Contains(lx, ly))
+                ResetLayout();
+        }
+        InvalidateAll();
+        return 0;
+    }
     }
     return DefWindowProcW(window, message, wParam, lParam);
 }
@@ -1165,6 +1289,12 @@ void Layout()
         const Panel& panel = g_panels[id];
         if (!panel.window)
             continue;
+        if (id == kSettingsPanel && !g_settingsOpen)
+        {
+            if (IsWindowVisible(panel.window))
+                ShowWindow(panel.window, SW_HIDE);
+            continue;
+        }
         Place(panel);
         // The branches panel draws GDI+ antialiased; 5 times a second is plenty.
         if (id != kBranchesPanel || g_timelineTicks % 4 == 0)
@@ -1406,12 +1536,14 @@ DWORD WINAPI WindowThread(LPVOID)
     RegisterPanelClass(L"Rivals2TasInput", InputProc);
     RegisterPanelClass(L"Rivals2TasStates", StatesProc);
     RegisterPanelClass(L"Rivals2TasTimeline", TimelineProc);
+    RegisterPanelClass(L"Rivals2TasSettings", SettingsProc);
 
     if (!CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 1", kPlayer1Panel))
         return 1;
     CreatePanel(L"Rivals2TasInput", L"Rivals 2 TAS - Player 2", kPlayer2Panel);
     CreatePanel(L"Rivals2TasStates", L"Rivals 2 TAS - Save states & file", kStatesPanel);
     CreatePanel(L"Rivals2TasTimeline", L"Rivals 2 TAS - Branches", kBranchesPanel);
+    CreatePanel(L"Rivals2TasSettings", L"Rivals 2 TAS - Settings", kSettingsPanel);
     SetTimer(g_panels[kPlayer1Panel].window, 1, 50, nullptr);  // Layout()
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -1433,6 +1565,8 @@ void Start()
 void Toggle()
 {
     g_shown = !g_shown;
+    if (!g_shown)
+        hotkeys::CancelCapture();
 }
 
 bool InputShown(int player)

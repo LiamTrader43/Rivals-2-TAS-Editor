@@ -24,6 +24,16 @@ T TasReal(const char* name)
 // The game exe's base address; game functions are at base + RVA.
 uintptr_t TasGameBase();
 
+// The game build the tool's fixed game addresses are for: the exe's PE
+// TimeDateStamp (the Steam patch of 2026-11-20). After a game update they
+// may point at the wrong code, so the features that use them (save states,
+// hitboxes) stay off until the tool is updated (docs/NOTES.md, "Updating for
+// a new game patch").
+constexpr uint32_t kTasGameBuild = 0x2a71c276;
+
+// True if the running game is kTasGameBuild. Logs a mismatch once.
+bool TasGameBuildKnown();
+
 // The SnapNet server's frame counter (ticks since the match's server was
 // created; never goes back), or -1 without a match.
 int TasServerFrame();

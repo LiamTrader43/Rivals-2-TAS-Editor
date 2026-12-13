@@ -1,7 +1,10 @@
 # Research notes
 
 Findings about Rivals of Aether II internals that the TAS tool builds on.
-Game build examined: Steam build from early November 2026.
+Most of the research was done on the Steam build from early November 2026;
+addresses in the text are from that build. The tool now targets the
+2026-11-20 patch: see [Updating for a new game patch](#updating-for-a-new-game-patch)
+for the current values and how each was found.
 
 ## Replay files (`.rpl`): not editable
 
@@ -411,6 +414,16 @@ focus from the game, and the 50 ms layout timer then keeps each panel at its
 offset from the game window's client corner. Positions and sizes are in
 DPI-independent units.
 
+**Hotkeys** (`proxy/hotkeys.cpp`) are polled with `GetAsyncKeyState` every
+2 ms on their own thread, only while a game window is in front, and fire
+when the key goes down with exactly the binding's Ctrl/Shift/Alt. Because
+the panels never take focus, the Settings panel can't get key messages for
+rebinding; instead a capture flag makes the hotkey thread watch every
+virtual key (skipping keys already held when it started, modifiers and
+mouse buttons) and bind the first new press. Bindings live in
+`hotkeys.ini` as virtual-key codes. Show/hide panels can't be left without
+a key.
+
 But the client samples a few frames ahead of the server (its lead), so a
 sample-only rewrite landed each overlay change that many frame advances
 late: in testing, ticking Jump did nothing, then Attack jumped, then Strong
@@ -556,3 +569,35 @@ real DLL: the connect function's first byte went from `48` to `c3`, and
 `snapnet_client_connect_loopback` was untouched. `Rivals2TAS.exe` does the
 same after loading the tool, so a session set up with either exe is
 offline-blocked even if its hook hasn't fired yet.
+
+## Updating for a new game patch
+
+Only a handful of things in the tool are tied to one build of
+`Rivals2-Win64-Shipping.exe`. Everything else goes through
+`SnapNetCore.dll`'s exports (the hooks, the online block), which a game
+patch hasn't changed so far. The tool compares the exe's PE
+`TimeDateStamp` with `kTasGameBuild` (`proxy/shared.h`) and, on any other
+build, turns save states and hitboxes off (the log says so) instead of
+calling stale addresses. Frame advance and the input panels don't depend on
+it.
+
+| What | Where in the tool | 2026-11-20 patch (`2a71c276`) | Early November (`7088720e`) | How to find it |
+| --- | --- | --- | --- | --- |
+| Build stamp | `kTasGameBuild` | `0x2a71c276` | `0x7088720e` | PE header `TimeDateStamp` |
+| `SaveState` → `bitwriter_create` return | `kRvaSaveStateCreateReturn` | `0x1466c155a` (in `0x1466c14b0`) | `0x14664dd6a` | `xref.py` on `FRivalsRegistry::SaveState( %d )`; the instruction after its first `snapnet_bitwriter_create` call |
+| `LoadState` → `bitreader_create` return | `kRvaLoadStateCreateReturn` | `0x1466c0e07` (in `0x1466c09d0`) | `0x14664d617` | `xref.py` on `FRivalsRegistry::LoadState( %d )`; after its `snapnet_bitreader_create` call |
+| `SaveState` frame offsets | `kFrameRegistry`, `kFrameSlot` | `0x1e8`, `0x78` (unchanged) | same | prologue: 7 pushes + `sub rsp, 0x1a0`; slot pointer stored at `[rsp+0x70]` |
+| `FName::ToString` | `kRvaFNameToString` | `0x1420ffbe0` | `0x1420916c0` | `SaveState`'s log block: `mov rcx, [rdi+0x18]` … `call` |
+| `FMemory::Free` | `kRvaFMemoryFree` | `0x141fa1550` | `0x141f33070` | bytes `48 85 C9 74 ?? 53 48 83 EC 20 48 8B D9 48 8B 0D` |
+| `GMalloc` | `kRvaGMalloc` | `0x14cedaaf0` | `0x14ce0a270` | the global `FMemory::Free` loads |
+| `URivalsGameInstance` cached `UClass*` | `kRivalsGameInstanceClass` | RVA `0xd1bb8f8` (StaticClass `0x1465ada30`, size `0x730`) | RVA `0xd0eb218` (size `0x728`) | `xref.py` on `RivalsGameInstance` |
+| Hitbox flag | `kDrawHitboxes` | `+0x2a3` (renderer `0x14676a6a9` also checks `+0x2b6`) | `+0x29b` (`+0x2ae`) | `reflect.py SetDebugDrawHitboxes`: the thunk calls a one-line setter |
+| SnapNet subsystem fields | `kSubsystem*` | `+0x60→+0x90`, `+0xf0→+0x130`, `+0xf8..0xfa` (unchanged) | same | `reflect.py SetSingleFrameAdvanceEnabled` / `RequestFrameAdvance` |
+| World → game instance | `kWorldGameInstance` | `+0x228` (unchanged; `0x143328ff0`) | same | the call right before each `StaticClass` + IsA in the character code |
+| Save-state message fields | handler | `+0x38`, `+0x50`, `+0x74` (unchanged; `0x1468f6e50`) | same | `xref.py` on the "save/load state in online match!" log |
+
+The 2026-11-20 patch moved every game function and grew
+`URivalsGameInstance` by 8 bytes, which shifted its debug-draw flags (and
+`+0x633` "frame advance allowed", now presumably `+0x63b`, which the tool
+doesn't use). `.r2state` files and project states from the earlier build
+are refused ("saved on a different game version").

@@ -39,6 +39,8 @@ add_library(tas_dll SHARED
     proxy/proxy.cpp
     proxy/inject_main.cpp
     proxy/display.h
+    proxy/hotkeys.cpp
+    proxy/hotkeys.h
     proxy/overlay.cpp
     proxy/states.cpp
     proxy/project.cpp
@@ -60,7 +62,7 @@ tas_program(tas_offline Rivals2Offline)
 
 # Renders the README's screenshots with the overlay's own drawing code.
 # Not built by default: cmake --build build --config Release --target tas_screenshots
-add_executable(tas_screenshots EXCLUDE_FROM_ALL tools/screenshots.cpp proxy/timeline.cpp)
+add_executable(tas_screenshots EXCLUDE_FROM_ALL tools/screenshots.cpp proxy/timeline.cpp proxy/hotkeys.cpp)
 target_include_directories(tas_screenshots PRIVATE proxy)
 target_link_libraries(tas_screenshots PRIVATE user32 gdi32 gdiplus ole32 comdlg32 shell32)
 tas_program(tas_screenshots Rivals2Screenshots)

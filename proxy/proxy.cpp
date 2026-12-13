@@ -20,6 +20,7 @@
 #include <cstring>
 
 #include "display.h"
+#include "hotkeys.h"
 #include "overlay.h"
 #include "playback.h"
 #include "project.h"
@@ -403,23 +404,23 @@ void SetPluginAdvance(char* subsystem, bool enabled)
 // --------------------------------------------------------------------------
 // Training mode's hitbox display, in any local match. URivalsGameInstance
 // holds the training menu's debug-draw flags; its SetDebugDraw* functions
-// (0x1465e5c60..0x1465e5c90) only store a bool, and each character's tick
-// (0x1466e44c1) draws from them with no training-mode check. Only the menu
-// toggle (ToggleDebugDrawing, 0x1465e8390) is gated to training mode.
+// (0x146658f70..) only store a bool, and the hitbox renderer
+// (0x14676a6a9) draws from them with no training-mode check. Only the menu
+// toggle (ToggleDebugDrawing, 0x14665bc11) is gated to training mode.
 //
 // The game instance is the SnapNet subsystem's outer (or its world's
 // OwningGameInstance), checked with Unreal's IsA before anything is written.
 // --------------------------------------------------------------------------
 
-constexpr uintptr_t kRivalsGameInstanceClass = 0xd0eb218;  // RVA of the cached UClass* (StaticClass 0x146536700)
+constexpr uintptr_t kRivalsGameInstanceClass = 0xd1bb8f8;  // RVA of the cached UClass* (StaticClass 0x1465ada30)
 constexpr size_t kObjectClass = 0x10;       // UObjectBase::ClassPrivate
 constexpr size_t kObjectOuter = 0x20;       // UObjectBase::OuterPrivate
 constexpr size_t kStructBaseChain = 0x30;   // UStruct: base chain array, then its depth
 constexpr size_t kStructBaseDepth = 0x38;
 constexpr size_t kWorldGameInstance = 0x228;  // UWorld::OwningGameInstance
 // URivalsGameInstance's debug-draw flags (bools):
-//   +0x299 stage collision, +0x29a DI lines, +0x29b hitboxes, +0x29c item grab boxes
-constexpr size_t kDrawHitboxes = 0x29b;
+//   +0x2a1 stage collision, +0x2a2 DI lines, +0x2a3 hitboxes, +0x2a4 item grab boxes
+constexpr size_t kDrawHitboxes = 0x2a3;
 
 std::atomic<char*> g_gameInstance{ nullptr };
 std::atomic<int> g_hitboxRequest{ -1 };  // -1 none, else the state to set
@@ -447,6 +448,8 @@ bool IsA(uintptr_t object, uintptr_t cls)
 
 char* GameInstance(char* subsystem)
 {
+    if (!TasGameBuildKnown())
+        return nullptr;
     uintptr_t cls = ReadPtr(TasGameBase() + kRivalsGameInstanceClass);
     char* cached = g_gameInstance;
     if (cached && IsA(reinterpret_cast<uintptr_t>(cached), cls))
@@ -875,20 +878,9 @@ void HandleCommand(const char* command, char* reply, size_t replySize)
     }
 }
 
-// Hotkeys (Num Lock on, game window focused, so typing elsewhere does
-// nothing):
-//   Num9  frame advance: the first press pauses, each press after that steps
-//   Num6  resume
-//   Num7  save a new state
-//   Num8  load the selected state
-//   Num5  show/hide the overlay (all its panels)
-//   Num4  switch read-only / read+write
-constexpr int kFrameAdvanceKey = VK_NUMPAD9;
-constexpr int kResumeKey = VK_NUMPAD6;
-constexpr int kOverlayKey = VK_NUMPAD5;
-constexpr int kSaveStateKey = VK_NUMPAD7;
-constexpr int kLoadStateKey = VK_NUMPAD8;
-constexpr int kModeKey = VK_NUMPAD4;
+// Hotkeys (hotkeys.h: customizable in the Settings panel; by default the
+// number pad with Num Lock on). Only while the game window is focused, so
+// typing elsewhere does nothing.
 
 bool GameIsFocused()
 {
@@ -897,51 +889,69 @@ bool GameIsFocused()
     return pid == GetCurrentProcessId();
 }
 
-void OnHotkey(int key)
+void OnHotkey(hotkeys::Action action)
 {
-    if (key == kFrameAdvanceKey)
+    switch (action)
     {
+    case hotkeys::kFrameAdvance:
         if (!IsPaused())
             Pause();
         else
             Step(1);
-    }
-    else if (key == kResumeKey)
-    {
+        break;
+    case hotkeys::kResume:
         Resume();
-    }
-    else if (key == kOverlayKey)
-    {
-        overlay::Toggle();
-    }
-    else if (key == kModeKey)
-    {
-        playback::ToggleMode();
-    }
-    else if (key == kSaveStateKey)
-    {
+        break;
+    case hotkeys::kSaveState:
         states::RequestSave();
-    }
-    else if (key == kLoadStateKey)
-    {
+        break;
+    case hotkeys::kLoadState:
         states::RequestLoad(-1);
+        break;
+    case hotkeys::kPreviousState:
+        states::SelectRelative(-1);
+        break;
+    case hotkeys::kNextState:
+        states::SelectRelative(1);
+        break;
+    case hotkeys::kToggleMode:
+        playback::ToggleMode();
+        break;
+    case hotkeys::kToggleOverlay:
+        overlay::Toggle();
+        break;
+    case hotkeys::kToggleHitboxes:
+        display::SetHitboxes(display::Hitboxes() != 1);
+        break;
+    default:
+        break;
     }
 }
 
 DWORD WINAPI HotkeyThread(LPVOID)
 {
-    const int keys[] = { kFrameAdvanceKey, kResumeKey, kSaveStateKey, kLoadStateKey, kOverlayKey, kModeKey };
-    constexpr int kKeyCount = sizeof(keys) / sizeof(keys[0]);
-    bool wasDown[kKeyCount] = {};
+    bool wasDown[hotkeys::kActionCount] = {};
+    auto down = [](hotkeys::Binding b) { return b.key && (GetAsyncKeyState(b.key) & 0x8000) != 0; };
     for (;;)
     {
         Sleep(2);
-        for (int i = 0; i < kKeyCount; ++i)
+        if (hotkeys::PollCapture())
         {
-            bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
-            if (down && !wasDown[i] && GameIsFocused())
-                OnHotkey(keys[i]);
-            wasDown[i] = down;
+            // Rebinding in the Settings panel: no hotkeys, and a key still
+            // held when it ends doesn't fire.
+            for (int i = 0; i < hotkeys::kActionCount; ++i)
+                wasDown[i] = true;
+            continue;
+        }
+        int mods = hotkeys::CurrentModifiers();
+        for (int i = 0; i < hotkeys::kActionCount; ++i)
+        {
+            auto action = static_cast<hotkeys::Action>(i);
+            hotkeys::Binding binding = hotkeys::Get(action);
+            bool isDown = down(binding);
+            if (isDown && !wasDown[i] && binding.mods == mods && GameIsFocused())
+                OnHotkey(action);
+            wasDown[i] = isDown;
         }
     }
 }
@@ -1004,6 +1014,24 @@ void* TasRealExport(const char* name)
 uintptr_t TasGameBase()
 {
     return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+}
+
+bool TasGameBuildKnown()
+{
+    static const uint32_t stamp = [] {
+        auto base = reinterpret_cast<const uint8_t*>(TasGameBase());
+        auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        uint32_t value = nt->FileHeader.TimeDateStamp;
+        if (value == kTasGameBuild)
+            Log("game build %08x: known", value);
+        else
+            Log("game build %08x is not the one this tool was made for (%08x): save states and hitboxes are "
+                "off until the tool is updated; frame advance and inputs still work",
+                value, kTasGameBuild);
+        return value;
+    }();
+    return stamp == kTasGameBuild;
 }
 
 void display::SetHitboxes(bool shown)
@@ -1360,6 +1388,8 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID)
             return FALSE;
         OpenLog();
         Log("Rivals 2 TAS tool loaded (%s): frame control, save states, online block", TasBuildName());
+        TasGameBuildKnown();  // logs the game build
+        hotkeys::Load();
         // Creating a thread here is safe; it only starts running after the
         // loader lock is released.
         if (HANDLE thread = CreateThread(nullptr, 0, PipeThread, nullptr, 0, nullptr))

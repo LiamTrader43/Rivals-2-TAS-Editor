@@ -36,20 +36,20 @@ namespace
 // Game build specifics (Rivals2-Win64-Shipping.exe, TimeDateStamp below)
 // --------------------------------------------------------------------------
 
-constexpr uint32_t kGameBuildStamp = 0x7088720e;
+constexpr uint32_t kGameBuildStamp = kTasGameBuild;
 constexpr uintptr_t kPreferredBase = 0x140000000;
-// Return address of SaveState's call to snapnet_bitwriter_create.
-constexpr uintptr_t kRvaSaveStateCreateReturn = 0x14664dd6a - kPreferredBase;
-// Return address of LoadState's call to snapnet_bitreader_create (it then
-// rebuilds the match from the slot).
-constexpr uintptr_t kRvaLoadStateCreateReturn = 0x14664d617 - kPreferredBase;
+// Return address of SaveState's (0x1466c14b0) call to snapnet_bitwriter_create.
+constexpr uintptr_t kRvaSaveStateCreateReturn = 0x1466c155a - kPreferredBase;
+// Return address of LoadState's (0x1466c09d0) call to snapnet_bitreader_create
+// (it then rebuilds the match from the slot).
+constexpr uintptr_t kRvaLoadStateCreateReturn = 0x1466c0e07 - kPreferredBase;
 // SaveState's frame, relative to that call's return-address slot: its
 // registry argument (rcx home slot) and the slot record it saves into.
 constexpr size_t kFrameRegistry = 0x1e8;
 constexpr size_t kFrameSlot = 0x78;
-constexpr uintptr_t kRvaFNameToString = 0x1420916c0 - kPreferredBase;  // (const FName*, FString*)
-constexpr uintptr_t kRvaFMemoryFree = 0x141f33070 - kPreferredBase;   // (void*)
-constexpr uintptr_t kRvaGMalloc = 0x14ce0a270 - kPreferredBase;       // FMalloc*; Malloc at vtable+0x28
+constexpr uintptr_t kRvaFNameToString = 0x1420ffbe0 - kPreferredBase;  // (const FName*, FString*)
+constexpr uintptr_t kRvaFMemoryFree = 0x141fa1550 - kPreferredBase;   // (void*)
+constexpr uintptr_t kRvaGMalloc = 0x14cedaaf0 - kPreferredBase;       // FMalloc*; Malloc at vtable+0x28
 
 constexpr size_t kRegistrySlots = 0x50;
 constexpr int kSlotCount = 10;
@@ -689,6 +689,11 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
     if (saveStateMessageType < 0 || !client)
     {
         SetMessage("No match running");
+        return;
+    }
+    if (!TasGameBuildKnown())
+    {
+        SetMessage("Save states are off: this game version needs a tool update");
         return;
     }
     if (request == 2)

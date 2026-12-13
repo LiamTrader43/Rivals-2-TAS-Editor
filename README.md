@@ -47,13 +47,15 @@
 | 📦 **Projects (`.r2m`)** | One file per TAS (movie, states and mode) that saves itself. |
 | 🟧 **Hitboxes in any local match** | Training mode's "Show hitboxes", in versus too. |
 | 🪟 **ImGui-style panels** | Move, collapse and resize them; your layout is remembered. |
+| ⚙️ **Your own hotkeys** | Rebind every action (with Ctrl/Shift/Alt combos) in the Settings panel. |
 | 🖥️ **Command-line controller** | Script steps, loads and playback from `tools\tas.cmd`. |
 
 ## 📋 Requirements
 
 - **Windows 10 or 11**, 64-bit.
 - **Rivals of Aether II** (Steam), in **windowed or borderless** mode.
-- A **number pad** with **Num Lock on** for the hotkeys.
+- A **number pad** with **Num Lock on** for the default hotkeys (or
+  [set your own](#settings)).
 - **To build it:** Visual Studio with the *Desktop development with C++*
   workload (it includes CMake).
 - **For the [command-line controller](#command-line-controller) only:**
@@ -134,7 +136,8 @@ and loads the tool into every launch.
 
 ## ⌨️ Controls
 
-With Num Lock on and the game window focused:
+The defaults, with Num Lock on and the game window focused. Every one of
+them can be changed in [Settings](#settings).
 
 | Key | Action |
 | :---: | --- |
@@ -142,14 +145,16 @@ With Num Lock on and the game window focused:
 | <kbd>Num6</kbd> | Resume |
 | <kbd>Num7</kbd> | Save a new state |
 | <kbd>Num8</kbd> | Load the selected state |
+| <kbd>Num1</kbd> / <kbd>Num3</kbd> | Select the previous / next state |
 | <kbd>Num4</kbd> | Switch between read-only and read+write |
 | <kbd>Num5</kbd> | Show/hide the overlay (all panels) |
+| *(none)* | Hitboxes on/off |
 
 <a id="the-overlay"></a>
 
 ## 🪟 The overlay
 
-**Num5** shows four panels over the game. They're only visible while the
+**Num5** shows the panels over the game. They're only visible while the
 game is in front, and clicking them never takes focus from the game, so the
 hotkeys keep working.
 
@@ -172,7 +177,7 @@ hotkeys keep working.
     </td>
     <td valign="top">
       <b>Save states &amp; file</b><br>
-      <b>Hitboxes</b> on/off, <b>Reset layout</b>, the project (New, Open,
+      <b>Hitboxes</b> on/off, <b>Settings</b>, the project (New, Open,
       Save, Save as), the save states (<code>&lt;</code> <code>&gt;</code> to
       pick, New, Load), the read-only/read+write switch, and status
       messages.
@@ -206,7 +211,31 @@ hotkeys keep working.
 - Clicking a panel brings it to the front.
 
 Panel positions are remembered between sessions, relative to the game
-window. **Reset layout** puts them back to the default.
+window. **Reset layout** (in Settings) puts them back to the default.
+
+<a id="settings"></a>
+
+### ⚙️ Settings
+
+<img src="docs/settings.png" alt="The Settings panel, waiting for a new key" align="right" width="300">
+
+Click **Settings** in the Save states & file panel to open it (click again
+to close it).
+
+- **Change a hotkey:** click its key, then press the new one. Hold Ctrl,
+  Shift or Alt with it for a combo, like <kbd>Ctrl</kbd>+<kbd>F5</kbd>.
+  **Esc** cancels.
+- **Clear a hotkey:** right-click it.
+- A key can only do one thing: giving it to a new action takes it off the
+  old one (the panel says so).
+- **Reset hotkeys** goes back to the number-pad defaults; **Reset layout**
+  puts the panels back where they started.
+- Show/hide panels always keeps a key, so the overlay can't be locked away.
+
+Hotkeys are saved as you change them and only fire while the game window
+is focused.
+
+<br clear="right">
 
 <a id="projects"></a>
 
@@ -329,6 +358,7 @@ launch. `Rivals2TAS.exe` already does this, so you only need it on its own.
 | Projects | `Documents\Rivals 2 TAS\` (by default) |
 | Log | `%LOCALAPPDATA%\Rivals2TAS\proxy.log` |
 | Panel layout | `%LOCALAPPDATA%\Rivals2TAS\overlay.ini` |
+| Hotkeys | `%LOCALAPPDATA%\Rivals2TAS\hotkeys.ini` |
 | Older loose save states | `%LOCALAPPDATA%\Rivals2TAS\states\` |
 
 <a id="troubleshooting"></a>
@@ -338,7 +368,9 @@ launch. `Rivals2TAS.exe` already does this, so you only need it on its own.
 <details>
 <summary><b>Hotkeys do nothing</b></summary>
 
-Num Lock has to be on and the game window focused. Check that
+The game window has to be focused, and Num Lock on for number-pad keys.
+Check the keys in **Settings** (or delete `hotkeys.ini` for the defaults).
+Check that
 `Rivals2TAS.exe` said "Ready" (or look in the log).
 </details>
 
@@ -351,15 +383,26 @@ Press Num5 with the game in front, and use windowed or borderless mode.
 <details>
 <summary><b>A panel is off-screen or tiny</b></summary>
 
-Click **Reset layout** in the Save states & file panel (or delete
+Click **Reset layout** in Settings (or delete
 `overlay.ini`).
+</details>
+
+<details>
+<summary><b>"Save states are off: this game version needs a tool update"</b></summary>
+
+The game has been patched since this version of the tool. Save states and
+hitboxes rely on a few fixed places in the game's code, so they switch
+themselves off rather than risk a crash; frame advance and the input panels
+keep working. The log names the game build it found.
+[docs/NOTES.md](docs/NOTES.md#updating-for-a-new-game-patch) lists what to
+update.
 </details>
 
 <details>
 <summary><b>Hitboxes stays "(no match)" during a match</b></summary>
 
 The tool couldn't find the game's settings object. The log says "found the
-game instance" when it does.
+game instance" when it does. After a game patch, see the entry above.
 </details>
 
 <details>
@@ -395,6 +438,7 @@ That's the online block. Restart the game without the tool to play online.
 - [x] Save states
 - [x] Projects, branches, re-recording and input panels
 - [x] Hitboxes in any local match
+- [x] Customizable hotkeys
 - [ ] Input piano roll
 
 ## 🔧 How it works
