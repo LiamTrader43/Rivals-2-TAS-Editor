@@ -355,6 +355,10 @@ never see each other's save states, so you can switch (**Settings** >
 
 <img src="docs/branches.png" alt="The Branches panel in the piano roll workflow: a list of saved branches" align="right" width="360">
 
+- **Frame 0 is the first frame of gameplay.** Menus, character select and
+  loading aren't counted or recorded, and each game of a set starts again
+  at 0. (Projects from earlier versions counted from character select; they
+  still load and play fine.)
 - **The match follows the movie** once you go to a frame or load a branch
   (or from the start, with an empty movie). While it does, the tool makes
   an automatic save state every 10 frames.
@@ -452,7 +456,7 @@ launch. `Rivals2TAS.exe` already does this, so you only need it on its own.
 | What | Where |
 | --- | --- |
 | Projects | `Documents\Rivals 2 TAS\` (by default) |
-| Log | `%LOCALAPPDATA%\Rivals2TAS\proxy.log` |
+| Log | `%LOCALAPPDATA%\Rivals2TAS\proxy.log` (the session before: `proxy.previous.log`) |
 | Panel layout | `%LOCALAPPDATA%\Rivals2TAS\overlay.ini` |
 | Hotkeys | `%LOCALAPPDATA%\Rivals2TAS\hotkeys.ini` |
 
@@ -534,6 +538,15 @@ forward to make them, then try again.
 <summary><b>Player 2 doesn't respond to their panel</b></summary>
 
 Player 2 must be a human player (a joined controller), not a CPU.
+</details>
+
+<details>
+<summary><b>The game crashes</b></summary>
+
+The tool logs where a crash happened, with its call stack, as `CRASH:`
+lines at the end of `%LOCALAPPDATA%\Rivals2TAS\proxy.log`. Starting the game
+again moves that log to `proxy.previous.log`, so it isn't lost. Send that
+file along with what you were doing.
 </details>
 
 <details>

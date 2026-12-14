@@ -23,12 +23,18 @@ void OnBitwriterCreated(void** returnAddressSlot);
 // the match frame jumps back to the loaded state's frame right as it loads.
 void OnBitreaderCreated(void** returnAddressSlot);
 
-// The match frame: the server frame minus an offset that loading resets, so
-// loading a state saved at frame 1800 shows 1800 again. -1 without a match.
+// The match frame: 0 at the first frame of gameplay, so menus and loading
+// don't count. It's the server frame minus an offset that loading resets, so
+// loading a state saved at frame 1800 shows 1800 again. -1 outside gameplay.
 int MatchFrame(int serverFrame);
+bool InGameplay();
 
-// A new match started: the match frame equals the server frame again.
+// A new SnapNet session (local versus entered): no gameplay yet.
 void ResetMatchFrame();
+// A game started (the session state became Gameplay) at `serverFrame`: that
+// frame is match frame 0. EndGameplay: it ended (results, menus).
+void StartGameplay(int serverFrame);
+void EndGameplay();
 
 // Once per game frame on the game thread (the client input hook): carries
 // out pending save/load requests. `saveStateMessageType` is the

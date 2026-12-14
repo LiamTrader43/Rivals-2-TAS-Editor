@@ -12,6 +12,10 @@ void TasLog(const char* format, ...);
 // memcpy that returns false instead of crashing on unreadable memory.
 bool TasSafeCopy(void* destination, const void* source, size_t bytes);
 
+// Around code that catches its own faults (__try), so the crash logger
+// doesn't report them.
+void TasExpectFaults(bool expecting);
+
 // An export of the game's SnapNetCore.dll.
 void* TasRealExport(const char* name);
 

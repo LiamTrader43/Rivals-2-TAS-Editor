@@ -124,7 +124,7 @@ struct FString
 };
 
 // Separate from ObjectName: __try can't be used where C++ objects unwind.
-bool CallFNameToString(const uint64_t* name, FString* text)
+bool CallFNameToStringGuarded(const uint64_t* name, FString* text)
 {
     __try
     {
@@ -135,6 +135,14 @@ bool CallFNameToString(const uint64_t* name, FString* text)
     {
         return false;
     }
+}
+
+bool CallFNameToString(const uint64_t* name, FString* text)
+{
+    TasExpectFaults(true);
+    bool ok = CallFNameToStringGuarded(name, text);
+    TasExpectFaults(false);
+    return ok;
 }
 
 // A UObject's name (its FName at +0x18), e.g. a class "BP_Foo_C". Empty if
@@ -186,6 +194,7 @@ std::atomic<int> g_capturedMatchFrame{ -1 };
 // the game's LoadState runs, to the frame the file was saved at.
 constexpr int kNoFrame = INT32_MIN;
 std::atomic<int> g_frameOffset{ 0 };
+std::atomic<bool> g_inGameplay{ false };  // match frames only count during gameplay
 std::atomic<int> g_loadMatchFrame{ kNoFrame };  // waiting for our load to run
 
 enum class Phase
@@ -217,7 +226,11 @@ StateFile g_pendingLoad;
 std::wstring g_pendingLoadName;
 
 std::unordered_map<std::string, uintptr_t> g_classes;  // name -> UClass*, this session
-uintptr_t g_classesRegistry = 0;  // the game registry g_classes was built for (a new match rebuilds)
+uintptr_t g_classesRegistry = 0;  // the game registry g_classes was built for
+// A new match: its classes may be different objects (the last match's can be
+// freed), so g_classes is rebuilt. The registry itself lives as long as the
+// game instance, so its address alone doesn't show a new match.
+std::atomic<bool> g_classesStale{ false };
 
 void EnsureInit();
 
@@ -458,6 +471,14 @@ bool ImportSlot(uintptr_t slot, const StateFile& state, const char** error)
     for (const Entity& e : state.entities)
     {
         auto it = g_classes.find(e.className);
+        // A class remembered earlier must still be that class (not freed and
+        // reused): handing the game a dead class pointer would crash it.
+        if (it != g_classes.end() && ObjectName(it->second) != e.className)
+        {
+            TasLog("save states: class %s at %p is gone", e.className.c_str(), reinterpret_cast<void*>(it->second));
+            g_classes.erase(it);
+            it = g_classes.end();
+        }
         if (it == g_classes.end())
         {
             TasLog("save states: class %s isn't loaded in this match", e.className.c_str());
@@ -595,7 +616,7 @@ void OnBitwriterCreated(void** returnAddressSlot)
     }
     g_capturedRegistry = registry;
     int serverFrame = TasServerFrame();
-    g_capturedMatchFrame = serverFrame < 0 ? -1 : serverFrame - g_frameOffset;
+    g_capturedMatchFrame = MatchFrame(serverFrame);
     g_capturedSlot = slot;
 }
 
@@ -615,13 +636,33 @@ void OnBitreaderCreated(void** returnAddressSlot)
 
 int MatchFrame(int serverFrame)
 {
-    return serverFrame < 0 ? -1 : serverFrame - g_frameOffset;
+    return serverFrame < 0 || !g_inGameplay ? -1 : serverFrame - g_frameOffset;
+}
+
+bool InGameplay()
+{
+    return g_inGameplay;
 }
 
 void ResetMatchFrame()
 {
     g_frameOffset = 0;
     g_loadMatchFrame = kNoFrame;
+    g_classesStale = true;
+    g_inGameplay = false;
+}
+
+void StartGameplay(int serverFrame)
+{
+    g_frameOffset = serverFrame;
+    g_loadMatchFrame = kNoFrame;
+    g_classesStale = true;
+    g_inGameplay = true;
+}
+
+void EndGameplay()
+{
+    g_inGameplay = false;
 }
 
 void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int serverFrame)
@@ -649,7 +690,7 @@ void OnGameThread(void* client, void* subsystem, int saveStateMessageType, int s
             return;
         }
         uintptr_t registry = g_capturedRegistry;
-        if (registry != g_classesRegistry)  // new match: classes may differ
+        if (g_classesStale.exchange(false) || registry != g_classesRegistry)  // new match: classes may differ
         {
             g_classes.clear();
             g_classesRegistry = registry;

@@ -60,8 +60,13 @@ void OpenLog()
     wchar_t path[MAX_PATH];
     swprintf_s(path, L"%s\\Rivals2TAS", localAppData);
     CreateDirectoryW(path, nullptr);
+    wchar_t previous[MAX_PATH];
+    swprintf_s(previous, L"%s\\Rivals2TAS\\proxy.previous.log", localAppData);
     swprintf_s(path, L"%s\\Rivals2TAS\\proxy.log", localAppData);
     CoTaskMemFree(localAppData);
+    // The last session's log is kept, so a crash's log survives starting the
+    // game again.
+    MoveFileExW(path, previous, MOVEFILE_REPLACE_EXISTING);
     // Shared for reading, so the log can be watched while the game runs.
     g_log = _wfsopen(path, L"w", _SH_DENYWR);
 }
@@ -125,7 +130,9 @@ void DescribePointer(uintptr_t value, char* out, size_t size)
 
 // The structs' real sizes aren't known yet, so reads are guarded: running
 // past readable memory must not crash the game.
-bool SafeRead(const uint64_t* address, uint64_t* value)
+thread_local int t_expectFaults = 0;  // inside code that catches its own faults
+
+bool SafeReadGuarded(const uint64_t* address, uint64_t* value)
 {
     __try
     {
@@ -136,6 +143,14 @@ bool SafeRead(const uint64_t* address, uint64_t* value)
     {
         return false;
     }
+}
+
+bool SafeRead(const uint64_t* address, uint64_t* value)
+{
+    ++t_expectFaults;
+    bool ok = SafeReadGuarded(address, value);
+    --t_expectFaults;
+    return ok;
 }
 
 // Logs a struct as 8-byte values, marking any that point into the game or
@@ -266,7 +281,7 @@ std::atomic<bool> g_trace{ false };
 std::atomic<int> g_traceInputsLeft{ 0 };  // get_input calls still to log for the current step
 std::atomic<void*> g_server{ nullptr };
 
-bool SafeCopy(void* destination, const void* source, size_t bytes)
+bool SafeCopyGuarded(void* destination, const void* source, size_t bytes)
 {
     __try
     {
@@ -277,6 +292,103 @@ bool SafeCopy(void* destination, const void* source, size_t bytes)
     {
         return false;
     }
+}
+
+bool SafeCopy(void* destination, const void* source, size_t bytes)
+{
+    ++t_expectFaults;
+    bool ok = SafeCopyGuarded(destination, source, bytes);
+    --t_expectFaults;
+    return ok;
+}
+
+// --------------------------------------------------------------------------
+// Crash logger: if the game is about to crash, the log says where, with the
+// call stack (module + offset; the game exe also as an address at its
+// preferred base, 0x14..., to look up with tools/dis.py). It only logs; the
+// game's own crash handling carries on as usual.
+// --------------------------------------------------------------------------
+
+void DescribeAddress(uintptr_t address, char* out, size_t size)
+{
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(address), &module) &&
+        module)
+        GetModuleFileNameA(module, path, MAX_PATH);
+    const char* name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
+    uintptr_t offset = address - reinterpret_cast<uintptr_t>(module);
+    if (module && module == GetModuleHandleW(nullptr))
+        snprintf(out, size, "%s+0x%llx (0x%llx)", name, static_cast<unsigned long long>(offset),
+                 static_cast<unsigned long long>(0x140000000ull + offset));
+    else if (module)
+        snprintf(out, size, "%s+0x%llx", name, static_cast<unsigned long long>(offset));
+    else
+        snprintf(out, size, "0x%llx", static_cast<unsigned long long>(address));
+}
+
+LONG CALLBACK CrashLogger(EXCEPTION_POINTERS* info)
+{
+    DWORD code = info->ExceptionRecord->ExceptionCode;
+    switch (code)
+    {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION:
+    case EXCEPTION_STACK_OVERFLOW:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case 0xC0000374:  // heap corruption
+    case 0xC0000409:  // stack buffer overrun
+        break;
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (t_expectFaults > 0)
+        return EXCEPTION_CONTINUE_SEARCH;
+    static std::atomic<int> logged{ 0 };
+    if (logged++ >= 5)
+        return EXCEPTION_CONTINUE_SEARCH;
+    ++t_expectFaults;  // the walk below reads the stack carefully, and mustn't report itself
+
+    char where[192];
+    DescribeAddress(reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress), where, sizeof(where));
+    if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2)
+    {
+        ULONG_PTR kind = info->ExceptionRecord->ExceptionInformation[0];
+        Log("CRASH: access violation at %s, %s address 0x%llx", where,
+            kind == 0 ? "reading" : kind == 1 ? "writing" : "executing",
+            static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]));
+    }
+    else
+        Log("CRASH: exception 0x%08lx at %s", code, where);
+
+    // The faulting thread's call stack, unwound from the exception's context.
+    CONTEXT context = *info->ContextRecord;
+    for (int depth = 0; depth < 40 && context.Rip; ++depth)
+    {
+        DescribeAddress(static_cast<uintptr_t>(context.Rip), where, sizeof(where));
+        Log("    %2d  %s", depth, where);
+        DWORD64 imageBase = 0;
+        PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
+        if (function)
+        {
+            void* handlerData = nullptr;
+            DWORD64 establisher = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData,
+                             &establisher, nullptr);
+        }
+        else
+        {
+            uint64_t returnAddress = 0;
+            if (!SafeCopyGuarded(&returnAddress, reinterpret_cast<const void*>(context.Rsp), sizeof(returnAddress)))
+                break;
+            context.Rip = returnAddress;
+            context.Rsp += 8;
+        }
+    }
+    --t_expectFaults;
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 int ReadInt(const void* base, size_t offset, int fallback = -1)
@@ -539,6 +651,25 @@ void UpdateSession(char* subsystem)
     if (state != previous)
         Log("session state: %d", state);
     g_lastSessionTick = GetTickCount64();
+
+    // Match frames start at the first frame of gameplay, and each game of a
+    // set is a new match. (On a game build the tool doesn't know, the session
+    // state can't be read, so frames count from the session's start.)
+    bool unknownBuild = !TasGameBuildKnown();
+    bool start = (state == kSessionGameplay && previous != kSessionGameplay) || (unknownBuild && !states::InGameplay());
+    if (start && frame >= 0)
+    {
+        states::StartGameplay(frame);
+        playback::OnNewMatch();
+        project::OnNewMatch();
+        Log("gameplay started: match frame 0 is server frame %d%s", frame,
+            unknownBuild ? " (unknown game build: counting from the session's start)" : "");
+    }
+    else if (previous == kSessionGameplay && state != kSessionGameplay)
+    {
+        Log("gameplay ended at match frame %d", states::MatchFrame(frame));
+        states::EndGameplay();
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -1100,6 +1231,11 @@ bool TasSafeCopy(void* destination, const void* source, size_t bytes)
     return SafeCopy(destination, source, bytes);
 }
 
+void TasExpectFaults(bool expecting)
+{
+    t_expectFaults += expecting ? 1 : -1;
+}
+
 void* TasRealExport(const char* name)
 {
     return reinterpret_cast<void*>(GetProcAddress(RealModule(), name));
@@ -1233,9 +1369,7 @@ void* Hook_snapnet_client_create(void* configuration, void* second)
     void* client = Real<void* (*)(void*, void*)>("snapnet_client_create")(configuration, second);
     Log("snapnet_client_create -> %p", client);
     InstallInputSampler(client);
-    states::ResetMatchFrame();
-    playback::OnNewMatch();
-    project::OnNewMatch();
+    states::ResetMatchFrame();  // each game's start is a new match (UpdateSession)
     // New match: find its subsystem again.
     g_subsystem = nullptr;
     g_client = nullptr;
@@ -1518,6 +1652,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID)
             return FALSE;
         OpenLog();
         Log("Rivals 2 TAS tool loaded (%s): frame control, save states, online block", TasBuildName());
+        AddVectoredExceptionHandler(1, CrashLogger);
         TasGameBuildKnown();  // logs the game build
         hotkeys::Load();
         // Creating a thread here is safe; it only starts running after the

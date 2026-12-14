@@ -291,12 +291,45 @@ session, so `snapnet_client_run_input` stops being called; a state not
 refreshed for a second counts as no match. Requests are refused right away
 (the message shows at once) and checked again on the game thread.
 
+**Entity classes across matches.** Loading writes each entity's `UClass*`
+into the slot, looked up by name in a table built from the entity class
+registry and the classes in fresh saves. The table used to be rebuilt only
+when the registry's address changed, but `FRivalsRegistry` lives inside the
+game instance (`+0x508`), so it never did: after a new match, a load could
+hand the game a class pointer from an earlier match that had been freed, and
+the game crashed soon after (often seconds later). The piano roll's constant
+loads made it frequent. Now a new match (`snapnet_client_create`) marks the
+table stale so the next save rebuilds it, and every class is checked to
+still carry its name right before it's written into the slot.
+
+**Crash logging.** A vectored exception handler logs any access violation,
+illegal instruction, stack overflow or heap corruption that isn't one of the
+tool's own guarded reads (`SafeCopy`, `FName::ToString` on unknown objects:
+they mark themselves with `TasExpectFaults`), with the faulting thread's
+stack unwound from the exception context (`RtlVirtualUnwind`). Game exe
+frames are also printed at the preferred base, ready for `tools/dis.py`. It
+only logs; the game's own crash handling (Sentry) runs as before. The
+previous session's log is kept as `proxy.previous.log`.
+
 **Match frame.** SnapNet's server frame (`server+0x8d4`) only counts up;
 loading a state doesn't rewind it. The proxy shows a match frame = server
 frame - offset. A save records the match frame when `SaveState` runs; a
 load sets the offset when `LoadState` runs (its first SnapNet call,
 `snapnet_bitreader_create`, returns to `0x14664d617`), so loading a state
-saved at 1800 shows 1800 again. A new match resets the offset.
+saved at 1800 shows 1800 again.
+
+**Frame 0 is the first frame of gameplay.** The SnapNet session (and its
+server frame) starts when local versus is entered, at character select, and
+carries on through stage select, the Versus screen (loading) and every game
+of the set; a new session only comes with a new local versus. So the proxy
+zeroes the offset when the session state (`URivalsGameInstance+0x38d`)
+becomes Gameplay, and treats that as a new match (`project::OnNewMatch`).
+Outside gameplay the match frame is -1, so nothing is recorded and no state
+is saved. Earlier versions counted from character select (about 2,600
+frames before gameplay in a typical session); their projects still work,
+because loading a state sets the offset from the state's own frame. On a
+game build the tool doesn't recognize, the session state can't be read, and
+frames count from the session's start as before.
 
 ## TAS projects (`.r2m`)
 
